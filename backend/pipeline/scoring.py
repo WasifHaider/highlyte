@@ -17,6 +17,9 @@ W_HOOK, W_STANDALONE, W_PAYOFF, W_ENERGY, W_DURATION = 0.35, 0.25, 0.20, 0.10, 0
 # How far the rule check on the opening sentence (hooks.score_opening, -1..1)
 # moves the model's hook score.
 W_OPENING_RULES = 0.10
+# Phase 5 audio signals (signals.boost, 0..1): a loud opening, a reaction at
+# the end. A small bonus on top of the weighted total.
+W_AUDIO = 0.05
 
 # The bar is absolute: the same for every video, applied after the scores
 # are put on one scale across the whole video (normalise_windows). The old
@@ -104,6 +107,7 @@ class Candidate:
     window: int = -1          # which ranker window picked it (normalise_windows)
     opening: float = 0.0      # hooks.score_opening of the first sentence
     model_hook: float | None = None  # the model's own hook score, before rules
+    audio: float = 0.0        # signals.boost: loud opening / reaction at the end
 
     @property
     def duration(self) -> float:
@@ -156,7 +160,7 @@ def score(c: Candidate, loudness: list[float], rule: LengthRule | None = None) -
     e = energy(loudness, c.start, c.end)
     fit = duration_fit(c.duration, rule)
     total = (W_HOOK * hook + W_STANDALONE * c.standalone + W_PAYOFF * c.payoff
-             + W_ENERGY * e + W_DURATION * fit)
+             + W_ENERGY * e + W_DURATION * fit + W_AUDIO * c.audio)
     return replace(c, hook=round(hook, 4), model_hook=model_hook, opening=round(opening, 3),
                    energy=round(e, 3), duration_fit=round(fit, 3), total=round(total, 4))
 

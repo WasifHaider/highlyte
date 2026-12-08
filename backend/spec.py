@@ -22,7 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-LayoutKind = Literal["follow", "speaker", "split", "fit"]
+LayoutKind = Literal["follow", "speaker", "split", "fit", "gameplay"]
 # Caption styles: the ids of renderer/src/captions/presets.ts (31 offered in
 # the picker, plus the hidden classic "pop" kept for old clips).
 CaptionPreset = Literal[
@@ -193,10 +193,38 @@ def brand_kit_from(raw: object) -> BrandKit | None:
         return None
 
 
-def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
+def facecam_like(spec: ClipSpec) -> bool:
+    """A small face that stays put for most of the clip: a streamer's
+    facecam over gameplay, the case for the gameplay layout (facecam on
+    top, the game below)."""
+    from statistics import median
+
+    faces = spec.reframe.faces
+    if not faces:
+        return False
+    main = max(faces, key=lambda f: len(f.track))
+    pts = main.track
+    if len(pts) < 3:
+        return False
+    # v2 tracks cover the whole cut file, v1 only the clip.
+    span = (spec.source.duration if spec.version == 2 and spec.source.duration else spec.end - spec.start) or 1.0
+    covered = (pts[-1].t - pts[0].t) / span
+    area = median(p.w * p.h for p in pts)
+    still = (max(p.cx for p in pts) - min(p.cx for p in pts)) < 0.12
+    return area < FACECAM_MAX_AREA and still and covered >= 0.5
+
+
+# Faces smaller than this (share of the frame) look like a facecam overlay.
+FACECAM_MAX_AREA = 0.03
+
+
+def default_style(spec: ClipSpec, kit: BrandKit | None = None, *, stream: bool = False) -> ClipStyle:
+    """`stream`: the job is a stream or gaming video; a clip with a
+    facecam then starts on the gameplay layout."""
     kit = kit or BrandKit()
+    layout = "gameplay" if stream and facecam_like(spec) else spec.reframe.auto
     return ClipStyle(
-        layout=spec.reframe.auto,
+        layout=layout,
         captionPreset=DEFAULT_CAPTION_PRESET,
         showHook=spec.hookTitle is not None,
         hookTitle=spec.hookTitle,

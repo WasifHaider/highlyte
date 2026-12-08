@@ -16,6 +16,48 @@ export type Panel = { crop: Crop; boxH: number; top: number; visible: boolean }
 
 export type FramePlan = { primary: Panel; secondary: Panel | null; fit: boolean }
 
+// Gameplay + facecam: the facecam on top (FACECAM_SHARE of the height), the
+// middle of the game below it. The facecam crop is fixed for the whole clip
+// (the median of the face track: an overlay doesn't move, and a still crop
+// never jitters). The game panel is the primary, so it carries the sound.
+export const FACECAM_SHARE = 0.4
+// The facecam crop is this many face widths wide (head and shoulders).
+export const FACECAM_FACE_WIDTHS = 3.2
+
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b)
+  return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : 0
+}
+
+export function facecamCrop(spec: ClipSpec, faceId: number, aspect: number): Crop {
+  const { width: srcW, height: srcH } = spec.source
+  const face = spec.reframe.faces.find(f => f.id === faceId) ?? spec.reframe.faces[0]
+  const pts = face.track
+  const cx = median(pts.map(p => p.cx)) * srcW
+  const cy = median(pts.map(p => p.cy)) * srcH
+  const fw = median(pts.map(p => p.w)) * srcW
+  const fh = median(pts.map(p => p.h)) * srcH
+  let w = Math.min(Math.max(fw * FACECAM_FACE_WIDTHS, srcW * 0.15), srcW)
+  let h = w / aspect
+  if (h > srcH) { h = srcH; w = h * aspect }
+  // A little below the face centre, so the chin and shoulders are in.
+  const x = Math.min(Math.max(cx - w / 2, 0), srcW - w)
+  const y = Math.min(Math.max(cy + fh * 0.15 - h / 2, 0), srcH - h)
+  return { x, y, w, h }
+}
+
+function gameplayPlan(spec: ClipSpec, faceId: number, size: Size): FramePlan {
+  const { width: OUT_W, height: OUT_H } = size
+  const { width: srcW, height: srcH } = spec.source
+  const camH = Math.round(OUT_H * FACECAM_SHARE)
+  const gameH = OUT_H - camH
+  return {
+    primary: { crop: cropWindow(srcW, srcH, 0.5, OUT_W / gameH), boxH: gameH, top: camH, visible: true },
+    secondary: { crop: facecamCrop(spec, faceId, OUT_W / camH), boxH: camH, top: 0, visible: true },
+    fit: false,
+  }
+}
+
 // Where each video panel goes at time t. The set of panels depends only on
 // the chosen layout, never on the current shot: a panel that disappears at a
 // camera cut would be unmounted, and a remounted video in the browser
@@ -36,6 +78,8 @@ export function framePlan(
     const { cx, cy } = facePos(id)
     return zoomCrop(cropWindow(srcW, srcH, cx, aspect), zoom, cy, srcW, srcH)
   }
+
+  if (layout === 'gameplay' && view.kind === 'one') return gameplayPlan(spec, view.faceId, size)
 
   const hasSecondary = layout === 'split' && faces.length >= 2
   const secondaryId = view.kind === 'two' ? view.bottomId : faces[1]?.id

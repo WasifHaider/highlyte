@@ -26,8 +26,17 @@ function isBlink(shots: Shot[], i: number, exact: boolean): boolean {
   return s.end - s.start < (exact ? BLINK_HOLD_S : BLINK_HOLD_OLD_S)
 }
 
+// The face seen longest in the clip's file (a facecam is in every frame).
+export function mainFace(spec: ClipSpec): number {
+  const faces = spec.reframe.faces
+  return faces.reduce((best, f) => (f.track.length > best.track.length ? f : best), faces[0]).id
+}
+
 export function resolveView(spec: ClipSpec, layout: Layout, t: number, cutaway: Cutaway = 'fit', fps?: number): View {
   const { faces, speakerTimeline } = spec.reframe
+  // Gameplay + facecam: the facecam sits still in a corner over the game,
+  // so the frame never follows shots or speakers (lib/frame.ts places it).
+  if (layout === 'gameplay') return faces.length ? { kind: 'one', faceId: mainFace(spec) } : { kind: 'fit' }
   const shots = spec.reframe.shots ?? []
   if (faces.length === 0 || layout === 'fit') return { kind: 'fit' }
 

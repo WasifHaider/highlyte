@@ -5,6 +5,8 @@ export const LAYOUTS = [
   { value: 'speaker', label: 'Follow speaker', minFaces: 1 },
   { value: 'split', label: 'Split screen', minFaces: 2 },
   { value: 'fit', label: 'Fit with blur', minFaces: 0 },
+  // Streams: the facecam on top, the game below (renderer lib/frame.ts).
+  { value: 'gameplay', label: 'Gameplay + facecam', minFaces: 1 },
 ]
 
 export const ACCENT_PRESETS = ['#FFD400', '#FFFFFF', '#00E0B8', '#4DA3FF', '#FF5C8A', '#FF8A00', '#B388FF', '#14201F']

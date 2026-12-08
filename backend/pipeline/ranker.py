@@ -31,9 +31,9 @@ _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 # can judge a range's length, and answers with ids only: snap.py still places
 # every cut. Written for any spoken source (podcasts, streams, talks), not
 # just Hinglish podcasts; the language line says how the text is written.
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 
-_PROMPT_HEAD = """You pick short-form clips (TikTok, Reels, Shorts) from a video transcript. Each line is one utterance: "<id> [m:ss]: <text>", where m:ss is when it starts. A blank line separates complete thoughts. {language_line}
+_PROMPT_HEAD = """You pick short-form clips (TikTok, Reels, Shorts) from a video transcript. Each line is one utterance: "<id> [m:ss]: <text>", where m:ss is when it starts. Some lines carry audio cues after the time: loud (a sudden shout or spike), fast (rapid talking), laugh (laughter during or right after it), crowd (cheering or crowd noise). A blank line separates complete thoughts. {language_line}
 
 {{transcript}}
 
@@ -211,12 +211,16 @@ def _clock(seconds: float) -> str:
     return f"{m}:{s:02d}"
 
 
-def format_window(units: list[ThoughtUnit], idxs: list[int], clock: bool = False) -> str:
+def format_window(units: list[ThoughtUnit], idxs: list[int], clock: bool = False, tagger=None) -> str:
     """One line per utterance, a blank line between thought units. With
     `clock`, each line also shows when the utterance starts (m:ss), so the
-    model can judge a range's length; it still answers with ids only."""
+    model can judge a range's length; it still answers with ids only.
+    `tagger(utterance)` adds audio cues (signals.tags) inside the brackets:
+    "u12 [3:04 loud,laugh]: ..."."""
     def line(u) -> str:
-        return f"{u.id} [{_clock(u.start)}]: {u.text}" if clock else f"{u.id}: {u.text}"
+        cues = ",".join(tagger(u)) if tagger else ""
+        head = " ".join(x for x in ((_clock(u.start) if clock else ""), cues) if x)
+        return f"{u.id} [{head}]: {u.text}" if head else f"{u.id}: {u.text}"
     return "\n\n".join("\n".join(line(u) for u in units[i].utterances) for i in idxs)
 
 
@@ -267,15 +271,16 @@ def parse_picks(content: str, units: list[ThoughtUnit], idxs: list[int]) -> list
     return picks
 
 
-def window_prompt(units: list[ThoughtUnit], idxs: list[int], template: str = PROMPT, clock: bool = True) -> str:
-    return template.format(transcript=format_window(units, idxs, clock), n=PICKS_PER_WINDOW)
+def window_prompt(units: list[ThoughtUnit], idxs: list[int], template: str = PROMPT, clock: bool = True,
+                  tagger=None) -> str:
+    return template.format(transcript=format_window(units, idxs, clock, tagger), n=PICKS_PER_WINDOW)
 
 
 def _rank_window(chat, units: list[ThoughtUnit], idxs: list[int], template: str = PROMPT,
-                 clock: bool = True, store: dict | None = None) -> tuple[list[Pick], bool]:
+                 clock: bool = True, store: dict | None = None, tagger=None) -> tuple[list[Pick], bool]:
     """Picks for one window and whether they came from the store. A usable
     answer is saved to `store` (just its JSON array) before it is parsed."""
-    prompt = window_prompt(units, idxs, template, clock)
+    prompt = window_prompt(units, idxs, template, clock, tagger)
     key = window_key(prompt)
     if store is not None and key in store["windows"]:
         try:
@@ -300,7 +305,8 @@ def _rank_window(chat, units: list[ThoughtUnit], idxs: list[int], template: str 
 
 def rank(chat, units: list[ThoughtUnit], *, template: str = PROMPT, clock: bool = True,
          store: dict | None = None, pause_on_daily: bool = False,
-         retry_wait_s: float | None = None, sleep: Callable[[float], None] = time.sleep) -> RankResult:
+         retry_wait_s: float | None = None, sleep: Callable[[float], None] = time.sleep,
+         tagger=None) -> RankResult:
     """`template` is the prompt with {transcript} and {n} slots and `clock`
     adds start times to the transcript lines.
 
@@ -327,7 +333,7 @@ def rank(chat, units: list[ThoughtUnit], *, template: str = PROMPT, clock: bool 
 
     def run(n: int) -> None:
         nonlocal cached, calls
-        got, hit = _rank_window(chat, units, wins[n], template, clock, store)
+        got, hit = _rank_window(chat, units, wins[n], template, clock, store, tagger)
         for p in got:
             p.window = n
         picks.extend(got)

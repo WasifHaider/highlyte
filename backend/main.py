@@ -275,7 +275,7 @@ def _start_thread(target, *args, groq_key: str | None = None, groq_backup_key: s
 
 def _clip_record(
     job_id: str, idx: int, clip: selection.Clip, prepared: clipprep.PreparedClip, revision: int = 0,
-    kit: BrandKit | None = None,
+    kit: BrandKit | None = None, stream: bool = False,
 ) -> dict[str, Any]:
     spec = prepared.spec
     filename = prepared.filename or clipprep.clip_filename(idx, revision)
@@ -295,7 +295,7 @@ def _clip_record(
         "storageProvider": "r2" if prepared.storage_key else "local",
         "storageKey": prepared.storage_key,
         "spec": spec.model_dump(),
-        "style": default_style(spec, kit).model_dump(),
+        "style": default_style(spec, kit, stream=stream).model_dump(),
         "qaFlags": _qa_flags(clip.flags, prepared.face_at_start),
         "reason": clip.reason,
         "pendingAction": None,
@@ -522,7 +522,7 @@ def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], l
             segments=word_segments,
             clips_dir=CLIPS_DIR, models_dir=MODELS_DIR, on_step=on_step,
         )
-        record = _clip_record(job.id, i, c, prepared, kit=job.brand_kit)
+        record = _clip_record(job.id, i, c, prepared, kit=job.brand_kit, stream=job.content_type == "stream")
         job.clips.append(record)
         # Saved per clip, so a failure later in the job doesn't lose
         # the clips already prepared.
@@ -1446,7 +1446,8 @@ def _run_clip_action(job: Job, clip_id: str, kind: str, choice: dict[str, float]
             clips_dir=CLIPS_DIR, models_dir=MODELS_DIR, on_step=lambda s: None,
             revision=new_revision,
         )
-        new_record = _clip_record(job.id, idx, new_clip, prepared, revision=new_revision)
+        new_record = _clip_record(job.id, idx, new_clip, prepared, revision=new_revision,
+                                  stream=job.content_type == "stream")
         new_record["style"] = preserved_style(record["style"], new_record["style"], new_record["spec"])
         # The old version, edits included, becomes a revision Undo can bring back.
         snapshot = {**_revision_snapshot(job.id, idx, record), "alternate": picked_alt, "kind": kind,

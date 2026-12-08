@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass, field, replace
 
 from . import content_type as content_types
-from . import groq_llm, ranker, scoring, shortlist, snap, titles
+from . import groq_llm, ranker, scoring, shortlist, signals, snap, titles
 from . import lang as langs
 from .groq_llm import SelectionFailed
 from .ingest import duration_label
@@ -153,7 +153,8 @@ def skipped_note(skipped: list[ranker.Skipped]) -> str | None:
 
 
 def _candidates(words, units, picks, loudness, rejects: list[str] | None = None,
-                details: list[dict] | None = None, options: SelectionOptions | None = None) -> list[scoring.Candidate]:
+                details: list[dict] | None = None, options: SelectionOptions | None = None,
+                sig: signals.AudioSignals | None = None) -> list[scoring.Candidate]:
     """Scored candidates for the picks that survive cutting and the hard
     rejects. When `rejects` is given, the reason for each dropped pick is
     appended to it; `details` gets {start, end, reason, text} for each."""
@@ -184,7 +185,7 @@ def _candidates(words, units, picks, loudness, rejects: list[str] | None = None,
             # its payoff, so the card says to check the ending.
             # A start moved past setup lines is flagged so the card can say so.
             flags=(["shortened"] if cut.shortened else []) + (["trimmed_setup"] if cut.trimmed_setup else []),
-            window=p.window,
+            window=p.window, audio=signals.boost(sig, cut.start, cut.end),
         )
         reason = scoring.structural_reject(c, rule)
         if reason:
@@ -273,9 +274,11 @@ def rank_and_pack(
     if not utterances:
         return None
     units = build_thought_units(utterances, opts.lang)
+    words = flat_words(utterances)
+    sig = signals.analyse(loudness, words, utterances)
     ranked = ranker.rank(chat, units, template=template or opts.template(), clock=clock, store=store,
-                         pause_on_daily=pause_on_daily)
-    candidates = _candidates(flat_words(utterances), units, ranked.picks, loudness, rejects, details, opts)
+                         pause_on_daily=pause_on_daily, tagger=lambda u: signals.tags(sig, u))
+    candidates = _candidates(words, units, ranked.picks, loudness, rejects, details, opts, sig)
     video_s = utterances[-1].end
     cap = scoring.max_clips(video_s)
     gates = scoring.gates(candidates)
@@ -396,10 +399,11 @@ def regenerate(
         "\nReply with ONLY a JSON array",
         f"\nThe range starting at {ranker._clock(current[0])} is already a clip; pick other moments.\n\n"
         "Reply with ONLY a JSON array", 1)
-    ranked = ranker.rank(chat, units, template=template)
     words = flat_words(utterances)
+    sig = signals.analyse(loudness, words, utterances)
+    ranked = ranker.rank(chat, units, template=template, tagger=lambda u: signals.tags(sig, u))
     fresh = [
-        c for c in _candidates(words, units, ranked.picks, loudness, options=opts)
+        c for c in _candidates(words, units, ranked.picks, loudness, options=opts, sig=sig)
         if scoring.span_overlap((c.start, c.end), current) < SAME_MOMENT_OVERLAP
         and all(scoring.span_overlap((c.start, c.end), a) < scoring.MAX_OVERLAP for a in avoid)
     ]

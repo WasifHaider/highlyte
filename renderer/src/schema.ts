@@ -5,7 +5,7 @@
 import { z } from 'zod'
 import { CAPTION_PRESET_IDS } from './captions/presets'
 
-export const layoutSchema = z.enum(['follow', 'speaker', 'split', 'fit'])
+export const layoutSchema = z.enum(['follow', 'speaker', 'split', 'fit', 'gameplay'])
 
 export const wordSchema = z.object({
   text: z.string(),
