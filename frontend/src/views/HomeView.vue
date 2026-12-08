@@ -1,9 +1,10 @@
 <template>
   <div class="page">
     <section class="hero">
-      <h1 class="hero-title">Turn a podcast into vertical clips</h1>
+      <p class="eyebrow">New project</p>
+      <h1 class="hero-title">Turn a long video into vertical clips</h1>
       <p class="hero-sub">
-        Paste a YouTube link or upload a video. Highlyte transcribes it and cuts the best moments into captioned vertical clips.
+        Paste a YouTube link or upload a video. Highlyte finds the best moments and cuts them into captioned 9:16 clips.
       </p>
 
       <div
@@ -35,18 +36,30 @@
           </button>
         </div>
         <div class="hero-options">
-          <label class="hero-option">
-            <span class="faint">Video type</span>
-            <select v-model="contentType" class="input input-sm" aria-label="Video type">
-              <option v-for="opt in CONTENT_TYPES" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-            </select>
-          </label>
-          <label class="hero-option">
-            <span class="faint">Clip length</span>
-            <select v-model="clipLength" class="input input-sm" aria-label="Clip length">
-              <option v-for="opt in CLIP_LENGTHS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-            </select>
-          </label>
+          <div class="option-group">
+            <span class="option-label" id="opt-type">What is it?</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-type">
+              <button v-for="opt in CONTENT_TYPES" :key="opt.value" type="button" class="pill"
+                :aria-pressed="contentType === opt.value" :title="opt.hint" @click="contentType = opt.value">{{ opt.label }}</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <span class="option-label" id="opt-campaign">Campaign</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-campaign">
+              <button v-for="opt in CAMPAIGN_OPTIONS" :key="opt.value" type="button" class="pill"
+                :aria-pressed="campaign === opt.value" :title="opt.hint" @click="campaign = opt.value">{{ opt.label }}</button>
+            </div>
+            <span v-if="campaign !== 'none'" class="option-hint faint">
+              {{ CAMPAIGN_OPTIONS.find(o => o.value === campaign).hint }} · captions on · 1080p. The export queue checks each clip.
+            </span>
+          </div>
+          <div class="option-group">
+            <span class="option-label" id="opt-length">Clip length</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-length">
+              <button v-for="opt in CLIP_LENGTHS" :key="opt.value" type="button" class="pill"
+                :aria-pressed="clipLength === opt.value" @click="clipLength = opt.value">{{ opt.label }}</button>
+            </div>
+          </div>
         </div>
         <template v-if="upload.enabled">
           <div v-if="upload.active" class="upload-row" aria-live="polite">
@@ -105,9 +118,10 @@ const RECENT_LIMIT = 6
 const HOME_SKELETON_COUNT = 4
 const { projects, loading, error, reload } = useProjects(() => ({ limit: RECENT_LIMIT }))
 const {
-  url, language, contentType, clipLength, options, submitting, error: generateError,
-  LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, onGenerate,
+  url, language, contentType, clipLength, campaign, options, submitting, error: generateError,
+  LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, CAMPAIGN_OPTIONS, onGenerate,
 } = useGenerate()
+
 
 const router = useRouter()
 const upload = useUploadStore()
@@ -156,15 +170,17 @@ function onDrop(e) {
 .hero-sub { font-size: 14.5px; color: var(--ink-soft); margin: 12px auto 0; max-width: 480px; line-height: 1.5; }
 
 .hero-form {
-  margin: 32px auto 0; max-width: 560px; text-align: left;
+  margin: 32px auto 0; max-width: 620px; text-align: left;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card);
   padding: 16px; display: flex; flex-direction: column; gap: 14px;
 }
 .hero-input { width: 100%; }
 .hero-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.hero-options { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
-.hero-option { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.hero-option select { width: auto; padding: 4px 8px; height: 30px; }
+.eyebrow { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-text); }
+.hero-options { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--border); }
+.option-group { display: flex; flex-direction: column; gap: 8px; }
+.option-label { font-size: 12.5px; font-weight: 600; color: var(--ink-soft); }
+.option-hint { font-size: 12px; }
 .hero-error { max-width: 560px; margin: 12px auto 0; text-align: left; }
 .hero-form { transition: border-color var(--ease), background var(--ease); }
 .drop-target { border-color: var(--accent); border-style: dashed; background: var(--accent-soft); }

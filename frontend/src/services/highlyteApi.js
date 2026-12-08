@@ -91,6 +91,11 @@ export function regenerateClip(clipId) {
   return api.post(`/api/clips/${clipId}/regenerate`).then(r => r.data)
 }
 
+// The project's campaign preset and post text (backend campaigns.py).
+export function saveCampaign(jobId, campaign) {
+  return api.put(`/api/jobs/${jobId}/campaign`, campaign).then(r => r.data)
+}
+
 // The Replace panel: the moments this clip could become, best first.
 export function getAlternatives(clipId) {
   return api.get(`/api/clips/${clipId}/alternatives`).then(r => r.data)

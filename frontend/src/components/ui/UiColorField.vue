@@ -136,7 +136,7 @@ function onPopoverKey(e) {
 .ui-color { position: relative; min-width: 0; }
 .ui-color-trigger {
   width: 100%; height: 36px; display: flex; align-items: center; gap: 8px;
-  padding: 0 10px 0 12px; background: #fff; color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 0 10px 0 12px; background: var(--input-bg); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius);
   font: 400 13.5px var(--font-sans); cursor: pointer; text-align: left;
   transition: border-color var(--ease), box-shadow var(--ease), background var(--ease);
 }
@@ -152,7 +152,7 @@ function onPopoverKey(e) {
 .open .ui-color-chevron { transform: rotate(180deg); }
 .ui-color-popover {
   position: fixed; z-index: 70; padding: 10px;
-  background: #fff; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-raised); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(20, 32, 31, .10), 0 1px 2px rgba(0,0,0,.04); outline: none;
   transform-origin: top left;
 }
@@ -164,7 +164,7 @@ function onPopoverKey(e) {
   transition: box-shadow var(--ease);
 }
 .ui-color-preset:hover { box-shadow: inset 0 0 0 1px rgba(20, 32, 31, .12), 0 0 0 2px var(--accent-soft); }
-.ui-color-preset.current { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
+.ui-color-preset.current { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .ui-color-divider { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
 .ui-color-custom-wrap { position: relative; }
 .ui-color-custom {

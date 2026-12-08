@@ -26,6 +26,8 @@ from .pipeline import cache, clipprep, cut, groq_context, groq_llm, ingest, scor
 from .pipeline.segments import Segment
 from .pipeline.segments import from_dict as segment_from_dict
 from .spec import BrandKit, ClipStyle, Word, default_style, window_duration
+from . import campaigns
+from .campaigns import CampaignId, CampaignState
 from . import validation
 from .validation import check_clip_filename, check_id
 
@@ -90,11 +92,11 @@ def _length_rule(preset: str | None) -> scoring.LengthRule:
     return scoring.DEFAULT_LENGTH
 
 
-def _length_limits(preset: str | None) -> dict[str, float]:
+def _length_limits(preset: str | None, campaign: str | None = None) -> dict[str, float]:
     """The job's clip length rule for the trim editor's warnings (the hard
-    trim limits stay MIN_CLIP_S / MAX_CLIP_S)."""
+    trim limits stay MIN_CLIP_S / MAX_CLIP_S), narrowed to its campaign's."""
     r = _length_rule(preset)
-    return {"min": r.min_s, "max": r.max_s, "low": r.low, "high": r.high}
+    return campaigns.limit_lengths({"min": r.min_s, "max": r.max_s, "low": r.low, "high": r.high}, campaign)
 
 
 class GenerateRequest(BaseModel):
@@ -102,6 +104,7 @@ class GenerateRequest(BaseModel):
     language: Literal["hinglish", "english"] = "hinglish"
     contentType: ContentType = "auto"
     clipLength: ClipLength = "standard"
+    campaign: CampaignId = "none"
 
     @field_validator("url")
     @classmethod
@@ -139,6 +142,8 @@ class Job:
     # What the user said the video is ("auto" until selection resolves it).
     content_type: str = "auto"
     clip_length: str = "standard"
+    # The campaign preset and post text (campaigns.CampaignState, as a dict).
+    campaign: dict[str, Any] = field(default_factory=dict)
     # ranker.new_store(): each ranker window's answer, so Retry selection
     # after Groq's daily limit resumes instead of re-spending. Persisted.
     selection_state: dict[str, Any] | None = None
@@ -212,6 +217,8 @@ def _persist_job(job: Job, *, throttle: bool = False) -> None:
 def _state_row(job: Job) -> dict[str, Any] | None:
     state = dict(job.selection_state or {})
     state["options"] = {"clipLength": job.clip_length}
+    if job.campaign:
+        state["options"]["campaign"] = job.campaign
     return state
 
 
@@ -245,6 +252,14 @@ def _video_meta_from_row(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _campaign_of(row: dict[str, Any]) -> dict[str, Any]:
+    raw = ((row.get("selection_state") or {}).get("options") or {}).get("campaign") or {}
+    try:
+        return CampaignState.model_validate(raw).model_dump()
+    except ValueError:
+        return CampaignState().model_dump()
+
+
 def _job_from_row(row: dict[str, Any]) -> Job:
     return Job(
         id=row["id"], url=row["url"], status=row["status"], error=row.get("error"),
@@ -257,6 +272,7 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         selection_report=row.get("selection_report"),
         content_type=row.get("content_type") or "auto",
         clip_length=((row.get("selection_state") or {}).get("options") or {}).get("clipLength") or "standard",
+        campaign=_campaign_of(row),
         selection_state=row.get("selection_state"),
         created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
     )
@@ -619,7 +635,8 @@ def generate(req: GenerateRequest, member: Member = Depends(current_member)) -> 
     job_id = uuid.uuid4().hex[:12]
     job = Job(id=job_id, url=req.url, team_id=member.team_id, created_by=member.user_id,
               language_requested=req.language, brand_kit=member.brand_kit,
-              content_type=req.contentType, clip_length=req.clipLength)
+              content_type=req.contentType, clip_length=req.clipLength,
+              campaign=CampaignState(preset=req.campaign).model_dump())
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -648,6 +665,7 @@ class CompleteUploadBody(BaseModel):
     language: Literal["hinglish", "english"] = "hinglish"
     contentType: ContentType = "auto"
     clipLength: ClipLength = "standard"
+    campaign: CampaignId = "none"
 
 
 def _require_r2() -> None:
@@ -690,7 +708,8 @@ def complete_upload(upload_id: str, body: CompleteUploadBody,
     job_id = uuid.uuid4().hex[:12]
     job = Job(id=job_id, url=f"{uploads.PREFIX}{upload_id}", team_id=member.team_id,
               created_by=member.user_id, language_requested=body.language, brand_kit=member.brand_kit,
-              content_type=body.contentType, clip_length=body.clipLength)
+              content_type=body.contentType, clip_length=body.clipLength,
+              campaign=CampaignState(preset=body.campaign).model_dump())
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -793,7 +812,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
             "selectionReport": job.selection_report,
             "contentType": job.content_type,
             "clipLength": job.clip_length,
-            "lengthLimits": _length_limits(job.clip_length),
+            "lengthLimits": _length_limits(job.clip_length, (job.campaign or {}).get("preset")),
+            "campaign": job.campaign or CampaignState().model_dump(),
             "clips": clips_out,
             "progress": job.progress,
             "alternatesLeft": alternates_left,
@@ -818,6 +838,7 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         clips.append(c)
     clips_out, alternates_left = _status_clips(clips, row.get("alternates") or [])
     clip_length = ((row.get("selection_state") or {}).get("options") or {}).get("clipLength") or "standard"
+    campaign = _campaign_of(row)
     return {
         "id": row["id"],
         "status": status_value,
@@ -830,7 +851,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         "selectionReport": row.get("selection_report"),
         "contentType": row.get("content_type") or "auto",
         "clipLength": clip_length,
-        "lengthLimits": _length_limits(clip_length),
+        "lengthLimits": _length_limits(clip_length, campaign["preset"]),
+        "campaign": campaign,
         "clips": clips_out,
         "progress": {},
         "alternatesLeft": alternates_left,
@@ -967,6 +989,20 @@ def get_captions_srt(clip_id: str, member: Member = Depends(current_member)) -> 
         srt.build_srt(spec), media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="highlyte-{clip_id}.srt"'},
     )
+
+
+@app.put("/api/jobs/{job_id}/campaign")
+def save_campaign(job_id: str, body: CampaignState = Body(...), member: Member = Depends(current_member)) -> dict[str, Any]:
+    """The project's campaign preset and post text (disclosure, hashtags and
+    each clip's caption), shown in the export queue's checklist."""
+    check_id(job_id, "job id")
+    _require_job(member, job_id)
+    with _SELECTION_LOCK:
+        job = _load_done_job(job_id)
+        job.campaign = body.model_dump()
+        _persist_job(job)
+    return {"campaign": job.campaign,
+            "lengthLimits": _length_limits(job.clip_length, body.preset)}
 
 
 # Declared before /api/clips/{job_id}/{filename}, which would match it.

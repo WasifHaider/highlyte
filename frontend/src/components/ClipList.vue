@@ -14,7 +14,7 @@
         <div class="checkbox" :class="{ checked: jobStore.allSelected }">
           <svg v-if="jobStore.allSelected" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
         </div>
-        <span class="header-title">Highlights</span>
+        <span class="header-title">Clip board</span>
       </div>
       <button
         v-if="hasVerticalClips"
@@ -68,13 +68,12 @@ function toggleStyleAll() {
 .select-all { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .checkbox {
   width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center; color: #fff;
-  background: #fff; border: 1.5px solid var(--border);
+  display: flex; align-items: center; justify-content: center; color: var(--on-accent);
+  background: var(--surface); border: 1.5px solid var(--border);
 }
 .checkbox.checked { background: var(--accent); border-color: var(--accent); }
 .header-title { font-size: 14px; font-weight: 600; }
 .style-all-btn.open { background: var(--accent-soft); color: var(--accent-text); }
-/* One clip per row (Opus-style list); very wide screens get two columns. */
-.clip-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
-@media (min-width: 1500px) { .clip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* The clip board: as many columns of clip cards as fit. */
+.clip-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
 </style>

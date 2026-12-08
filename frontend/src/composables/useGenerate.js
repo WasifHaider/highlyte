@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useJobStore } from '../stores/jobStore'
+import { CAMPAIGN_OPTIONS } from '../utils/campaigns'
 
 // The language spoken in the video; the server checks it against the audio.
 export const LANGUAGES = [
@@ -11,11 +12,11 @@ export const LANGUAGES = [
 // What kind of video it is: picks the clip finder's guidance. "Auto"
 // guesses from the title and channel.
 export const CONTENT_TYPES = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'podcast', label: 'Podcast' },
-  { value: 'stream', label: 'Stream / gaming' },
-  { value: 'talk', label: 'Talk' },
-  { value: 'other', label: 'Other' },
+  { value: 'auto', label: 'Auto', hint: 'Guess from the title' },
+  { value: 'podcast', label: 'Podcast', hint: 'Interviews, conversations' },
+  { value: 'stream', label: 'Stream / gaming', hint: 'Reactions, facecam layout' },
+  { value: 'talk', label: 'Talk', hint: 'Lectures, explainers' },
+  { value: 'other', label: 'Other', hint: '' },
 ]
 
 export const CLIP_LENGTHS = [
@@ -31,6 +32,7 @@ export function useGenerate() {
   const language = ref('hinglish')
   const contentType = ref('auto')
   const clipLength = ref('standard')
+  const campaign = ref('none')
   const submitting = ref(false)
   // Own error state so the Home hero never shows a stale jobStore.error left
   // behind by a different page (e.g. JobView never clears jobStore.error).
@@ -55,8 +57,11 @@ export function useGenerate() {
   }
 
   function options() {
-    return { contentType: contentType.value, clipLength: clipLength.value }
+    return { contentType: contentType.value, clipLength: clipLength.value, campaign: campaign.value }
   }
 
-  return { url, language, contentType, clipLength, options, submitting, error, LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, onGenerate }
+  return {
+    url, language, contentType, clipLength, campaign, options, submitting, error,
+    LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, CAMPAIGN_OPTIONS, onGenerate,
+  }
 }

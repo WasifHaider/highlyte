@@ -5,15 +5,17 @@ import {
   retrySelection as apiRetrySelection, saveClipStyle, startRender,
   saveBounds as apiSaveBounds, resetBounds as apiResetBounds,
   swapClip as apiSwapClip, regenerateClip as apiRegenerateClip,
-  getAlternatives as apiGetAlternatives, replaceClip as apiReplaceClip, undoClip as apiUndoClip,
+  saveCampaign as apiSaveCampaign, getAlternatives as apiGetAlternatives, replaceClip as apiReplaceClip, undoClip as apiUndoClip,
 } from '../services/highlyteApi'
 import { layoutAllowed } from '../utils/clipStyle'
 import { toClipTime } from '@renderer/lib/timeline'
+import { emptyCampaign } from '../utils/campaigns'
 
 const POLL_INTERVAL_MS = 1000
 const RENDER_POLL_MS = 2000
 const STYLE_SAVE_DELAY_MS = 500
 const BOUNDS_SAVE_DELAY_MS = 500
+const CAMPAIGN_SAVE_DELAY_MS = 600
 
 // Debounced saves waiting to go out, and saves already in flight, per clip.
 // Kept outside Pinia state: they are bookkeeping, not something to render.
@@ -67,12 +69,21 @@ export const useJobStore = defineStore('job', {
     // each), so mounting one per card made every clip compete for bandwidth.
     previewClipId: null,
     captionDrafts: {},
+    // The campaign as edited here, ahead of the debounced save (a status
+    // poll must not put the server's older copy back). Null when unedited.
+    campaignDraft: null,
+    // The export queue drawer (ExportQueue.vue) is open.
+    queueOpen: false,
+    campaignSaving: false,
+    campaignError: null,
+    _campaignTimer: null,
     // Bumped on every change to the module-level save-tracking maps below, so
     // `savingClip` (a getter over those non-reactive Maps) re-evaluates.
     _saveActivityTick: 0,
   }),
   getters: {
     clips: (state) => state.job?.clips || [],
+    campaign: (state) => ({ ...emptyCampaign(), ...(state.campaignDraft || state.job?.campaign || {}) }),
     selectedCount: (state) => Object.values(state.selected).filter(Boolean).length,
     allSelected: (state) => {
       const clips = state.job?.clips || []
@@ -124,6 +135,7 @@ export const useJobStore = defineStore('job', {
       this.editingClipId = null
       this.previewClipId = null
       this.captionDrafts = {}
+      this.resetCampaignDraft()
       this.clearSaveTracking()
       this.startPolling()
       return job_id
@@ -374,6 +386,38 @@ export const useJobStore = defineStore('job', {
       } catch (e) {
         clip.actionError = apiErrorMessage(e, 'Failed to regenerate this clip')
       }
+    },
+    // Change the project's campaign (preset, disclosure, hashtags, or one
+    // clip's post caption: { captions: { [clipId]: text } }); saved shortly.
+    updateCampaign(patch) {
+      const cur = this.campaign
+      const next = { ...cur, ...patch, captions: { ...cur.captions, ...(patch.captions || {}) } }
+      this.campaignDraft = next
+      this.campaignError = null
+      clearTimeout(this._campaignTimer)
+      const jobId = this.currentJobId
+      this._campaignTimer = setTimeout(async () => {
+        const body = this.campaignDraft
+        if (!body || this.currentJobId !== jobId) return
+        this.campaignSaving = true
+        try {
+          const res = await apiSaveCampaign(jobId, body)
+          if (this.currentJobId !== jobId || !this.job) return
+          this.job.campaign = res.campaign
+          this.job.lengthLimits = res.lengthLimits
+          if (JSON.stringify(this.campaignDraft) === JSON.stringify(res.campaign)) this.campaignDraft = null
+        } catch (e) {
+          this.campaignError = apiErrorMessage(e, 'Failed to save the campaign')
+        } finally {
+          this.campaignSaving = false
+        }
+      }, CAMPAIGN_SAVE_DELAY_MS)
+    },
+    // A new project is opening: drop the old one's unsaved campaign edit.
+    resetCampaignDraft() {
+      clearTimeout(this._campaignTimer)
+      this.campaignDraft = null
+      this.campaignError = null
     },
     // The Replace panel's list; throws so the panel can show the error.
     async getAlternatives(clipId) {

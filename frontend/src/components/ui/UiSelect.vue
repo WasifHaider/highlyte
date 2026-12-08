@@ -142,7 +142,7 @@ function onListKey(e) {
 .ui-select { position: relative; min-width: 0; }
 .ui-select-trigger {
   width: 100%; height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 0 10px 0 12px; background: #fff; color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 0 10px 0 12px; background: var(--input-bg); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius);
   font: 400 13.5px var(--font-sans); cursor: pointer; text-align: left;
   transition: border-color var(--ease), box-shadow var(--ease), background var(--ease);
 }
@@ -155,7 +155,7 @@ function onListKey(e) {
 .ui-select-list {
   position: fixed; z-index: 70; margin: 0; padding: 4px; list-style: none;
   width: max-content; max-width: min(320px, calc(100vw - 16px));
-  max-height: 240px; overflow-y: auto; background: #fff; border: 1px solid var(--border);
+  max-height: 240px; overflow-y: auto; background: var(--surface-raised); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: 0 8px 24px rgba(20, 32, 31, .10), 0 1px 2px rgba(0,0,0,.04); outline: none;
   transform-origin: top center;
 }

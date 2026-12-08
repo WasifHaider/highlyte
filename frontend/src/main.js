@@ -3,6 +3,9 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import './style.css'
+import { applyTheme, savedTheme } from './utils/theme'
+
+applyTheme(savedTheme())
 
 const app = createApp(App)
 app.use(createPinia())

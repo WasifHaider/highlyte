@@ -1,6 +1,6 @@
 <template>
   <div class="job-view">
-    <div class="page" :class="{ editing: !!jobStore.editingClipId }">
+    <div class="page">
       <div class="job-layout">
         <div class="job-main">
           <Transition name="fade">
@@ -65,8 +65,9 @@
     </div>
 
     <Transition name="export-slide">
-      <ExportBar v-if="jobStore.isDone" />
+      <ExportBar v-if="jobStore.isDone && !jobStore.editingClipId" />
     </Transition>
+    <ExportQueue :open="jobStore.isDone && jobStore.queueOpen && !jobStore.editingClipId" @close="jobStore.queueOpen = false" />
   </div>
 </template>
 
@@ -78,6 +79,7 @@ import ProcessingSteps from '../components/ProcessingSteps.vue'
 import ClipList from '../components/ClipList.vue'
 import ExportBar from '../components/ExportBar.vue'
 import ClipEditPanel from '../components/ClipEditPanel.vue'
+import ExportQueue from '../components/ExportQueue.vue'
 import SkeletonCard from '../components/ui/SkeletonCard.vue'
 import BusyLabel from '../components/ui/BusyLabel.vue'
 import SelectionReport from '../components/SelectionReport.vue'
@@ -123,6 +125,8 @@ function startForId(id) {
   jobStore.editingClipId = null
   jobStore.previewClipId = null
   jobStore.captionDrafts = {}
+  jobStore.resetCampaignDraft()
+  jobStore.queueOpen = false
   jobStore.clearSaveTracking()
   jobStore.startPolling()
 }
@@ -155,18 +159,6 @@ watch(() => props.id, (newId) => startForId(newId))
 .sf-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .selection-note { margin: 0 0 32px; display: inline-block; }
 .job-layout { display: flex; }
-/* While a clip is being edited, keep the clips column where it was and let
-   the edit panel take the space to its right, out to the window edge,
-   instead of squeezing the column from inside the centred 1120px page. */
-@media (min-width: 1024px) {
-  .page.editing {
-    max-width: none;
-    margin-left: max(0px, calc((100% - 1120px) / 2));
-    margin-right: 0;
-    padding-right: 0;
-  }
-  .page.editing .job-main { max-width: 1072px; }
-}
 .job-main { flex: 1; min-width: 0; }
 
 .visually-hidden {
@@ -181,7 +173,6 @@ watch(() => props.id, (newId) => startForId(newId))
 .video-row-skeleton .text-80 { width: 80%; max-width: 360px; }
 .video-row-skeleton .text-40 { width: 40%; max-width: 180px; }
 /* Mirrors ClipList's .clip-grid so the loading skeleton lines up with the
-   real grid that replaces it once the first status arrives. */
-.clip-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
-@media (min-width: 1500px) { .clip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+   real board that replaces it once the first status arrives. */
+.clip-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
 </style>

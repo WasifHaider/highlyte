@@ -193,11 +193,11 @@ async function onUndo() {
 }
 .pending-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  background: rgba(255,255,255,0.5); animation: softPulse 1.6s infinite; text-align: center; padding: 6px;
+  background: var(--veil); animation: softPulse 1.6s infinite; text-align: center; padding: 6px;
 }
 .spinner { color: var(--accent); animation: spin 1s linear infinite; }
 .pending-pill {
-  font-size: 11px; font-weight: 600; color: var(--ink); background: rgba(255,255,255,0.9);
+  font-size: 11px; font-weight: 600; color: var(--ink); background: var(--surface-raised);
   padding: 3px 8px; border-radius: 999px;
 }
 .body { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -208,8 +208,8 @@ async function onUndo() {
 }
 .checkbox {
   width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0; cursor: pointer; margin-top: 2px;
-  display: flex; align-items: center; justify-content: center; color: #fff;
-  background: #fff; border: 1.5px solid var(--border);
+  display: flex; align-items: center; justify-content: center; color: var(--on-accent);
+  background: var(--surface); border: 1.5px solid var(--border);
 }
 .checkbox.checked { background: var(--accent); border-color: var(--accent); }
 .virality {
