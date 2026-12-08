@@ -4,7 +4,7 @@
       <p class="eyebrow">New project</p>
       <h1 class="hero-title">Turn a long video into vertical clips</h1>
       <p class="hero-sub">
-        Paste a YouTube link or upload a video. Highlyte finds the best moments and cuts them into captioned 9:16 clips.
+        Paste a YouTube, Twitch or Kick link, or upload a video. Highlyte finds the best moments and cuts them into captioned 9:16 clips.
       </p>
 
       <div
@@ -14,13 +14,45 @@
         @dragleave="dragging = false"
         @drop.prevent="onDrop"
       >
-        <input
-          v-model="url"
-          type="text"
-          placeholder="Paste a YouTube link"
-          class="input hero-input"
-          @keyup.enter="onGenerate"
-        />
+        <div class="link-field">
+          <input
+            v-model="url"
+            type="text"
+            placeholder="Paste a YouTube, Twitch or Kick link"
+            class="input hero-input"
+            :aria-invalid="!!sourceProblem && !!source?.error"
+            aria-describedby="source-note"
+            @keyup.enter="onGenerate"
+          />
+          <SourceBadge v-if="source && source.platform !== 'other'" class="link-badge" :platform="source.platform" :kind="source.kind" />
+        </div>
+        <div v-if="source?.error || probe.error || probe.loading || probe.info" id="source-note" class="source-note" aria-live="polite">
+          <p v-if="source?.error" class="danger-note">{{ source.error }}</p>
+          <p v-else-if="probe.error" class="danger-note">{{ probe.error }}</p>
+          <p v-else-if="probe.loading" class="muted">Reading the link…</p>
+          <p v-else-if="probe.info" class="muted">
+            <strong class="source-title">{{ probe.info.title }}</strong>
+            <span v-if="probe.info.channel"> · {{ probe.info.channel }}</span>
+            <span v-if="probe.info.duration" class="tabular"> · {{ formatClock(probe.info.duration) }}</span>
+          </p>
+        </div>
+        <div v-if="isVod" class="range-row">
+          <span class="option-label" id="opt-range">Part to clip</span>
+          <div class="range-fields" role="group" aria-labelledby="opt-range">
+            <label class="range-field"><span class="faint">From</span>
+              <input v-model="rangeStart" class="input range-input tabular" inputmode="numeric" placeholder="0:00:00" autocomplete="off" />
+            </label>
+            <label class="range-field"><span class="faint">To</span>
+              <input v-model="rangeEnd" class="input range-input tabular" inputmode="numeric" placeholder="end" autocomplete="off" />
+            </label>
+          </div>
+          <span class="option-hint" :class="needsRange || sourceProblem ? '' : 'faint'">
+            <template v-if="sourceProblem && !source?.error && !probe.error">{{ sourceProblem }}</template>
+            <template v-else-if="rangePicked">Clipping {{ formatClock(rangeFrom) }} to {{ formatClock(rangeTo) }} ({{ formatClock(rangeTo - rangeFrom) }}).</template>
+            <template v-else-if="needsRange">This stream is longer than {{ formatClock(maxS) }}: pick the part to clip.</template>
+            <template v-else>Optional. Leave empty to use the whole VOD (up to {{ formatClock(maxS) }} at a time).</template>
+          </span>
+        </div>
         <div class="hero-controls">
           <div class="segmented" role="group" aria-label="Spoken language">
             <button
@@ -31,7 +63,7 @@
               @click="language = opt.value"
             >{{ opt.label }}</button>
           </div>
-          <button class="btn btn-primary" :disabled="submitting || !url" @click="onGenerate">
+          <button class="btn btn-primary" :disabled="submitting || !canGenerate" @click="onGenerate">
             <BusyLabel :busy="submitting" idle="Generate" busy-text="Starting…" />
           </button>
         </div>
@@ -109,6 +141,8 @@ import { useRouter } from 'vue-router'
 import ProjectCard from '../components/ProjectCard.vue'
 import SkeletonCard from '../components/ui/SkeletonCard.vue'
 import BusyLabel from '../components/ui/BusyLabel.vue'
+import SourceBadge from '../components/SourceBadge.vue'
+import { formatClock, parseClock } from '../utils/sources'
 import { useProjects } from '../composables/useProjects'
 import { useGenerate } from '../composables/useGenerate'
 import { useUploadStore } from '../stores/uploadStore'
@@ -120,8 +154,14 @@ const { projects, loading, error, reload } = useProjects(() => ({ limit: RECENT_
 const {
   url, language, contentType, clipLength, campaign, options, submitting, error: generateError,
   LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, CAMPAIGN_OPTIONS, onGenerate,
+  rangeStart, rangeEnd, source, isVod, probe, maxS, needsRange, sourceProblem, canGenerate,
 } = useGenerate()
 
+
+// The typed range as seconds, for the summary line under the fields.
+const rangePicked = computed(() => parseClock(rangeStart.value) !== null || parseClock(rangeEnd.value) !== null)
+const rangeFrom = computed(() => parseClock(rangeStart.value) || 0)
+const rangeTo = computed(() => parseClock(rangeEnd.value) ?? rangeFrom.value + maxS.value)
 
 const router = useRouter()
 const upload = useUploadStore()
@@ -175,6 +215,16 @@ function onDrop(e) {
   padding: 16px; display: flex; flex-direction: column; gap: 14px;
 }
 .hero-input { width: 100%; }
+.link-field { position: relative; }
+.link-field .hero-input { padding-right: 132px; }
+.link-badge { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.source-note { min-height: 0; font-size: 12.5px; }
+.source-note p { margin: 0; }
+.source-title { color: var(--ink); font-weight: 600; }
+.range-row { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.range-fields { display: flex; gap: 12px; flex-wrap: wrap; }
+.range-field { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.range-input { width: 120px; text-align: center; }
 .hero-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .eyebrow { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-text); }
 .hero-options { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--border); }

@@ -33,6 +33,12 @@ export function createJob(url, language = 'hinglish', opts = {}) {
   return api.post('/api/generate', { url, language, ...opts }).then(r => r.data)
 }
 
+// What a pasted link is (platform, title, length, needsRange), or a 400 whose
+// message says why it can't be clipped (a channel, a live stream, a list).
+export function inspectSource(url) {
+  return api.get('/api/source', { params: { url } }).then(r => r.data)
+}
+
 export function getJobStatus(jobId) {
   return api.get(`/api/status/${jobId}`).then(r => r.data)
 }

@@ -9,6 +9,17 @@
         </button>
       </header>
 
+      <section v-if="source.platform && source.platform !== 'other'" class="q-source" aria-label="Source">
+        <SourceBadge :platform="source.platform" :kind="source.kind" />
+        <div class="q-source-text">
+          <a v-if="source.url" :href="source.url" target="_blank" rel="noopener noreferrer" class="q-source-link">{{ source.url }}</a>
+          <span v-if="source.rangeEndS" class="faint tabular">
+            Clipped from {{ formatClock(source.rangeStartS || 0) }} to {{ formatClock(source.rangeEndS) }}<span v-if="source.fullDurationS"> of {{ formatClock(source.fullDurationS) }}</span>
+          </span>
+        </div>
+        <button v-if="source.url" type="button" class="btn btn-ghost btn-sm" @click="copySource">{{ copiedSource ? 'Copied' : 'Copy link' }}</button>
+      </section>
+
       <section class="q-campaign">
         <span class="field-label" id="q-campaign-label">Campaign</span>
         <div class="pill-group" role="group" aria-labelledby="q-campaign-label">
@@ -37,7 +48,7 @@
             <img v-if="c.thumbUrl" :src="c.thumbUrl" alt="" class="q-thumb" loading="lazy" />
             <div class="q-main">
               <div class="q-name">{{ c.style?.hookTitle || c.tag || 'Clip' }}</div>
-              <div class="faint q-meta tabular">{{ c.durationLabel }} · {{ c.style?.aspect || '9:16' }}</div>
+              <div class="faint q-meta tabular">{{ c.durationLabel }} · {{ c.style?.aspect || '9:16' }}<template v-if="c.vodStartLabel"> · at {{ c.vodStartLabel }} in the VOD</template></div>
               <div class="q-status" :class="statusOf(c).kind">{{ statusOf(c).text }}</div>
               <div v-if="renderOf(c)?.status === 'rendering'" class="progress-bar"><div class="progress-bar-fill" :style="{ width: `${Math.round(renderOf(c).progress || 0)}%` }"></div></div>
             </div>
@@ -75,11 +86,23 @@ import { computed, ref } from 'vue'
 import { useJobStore } from '../stores/jobStore'
 import { clipDownloadUrl, rendersZipUrl } from '../services/highlyteApi'
 import { CAMPAIGNS, CAMPAIGN_OPTIONS, campaignChecklist, postText } from '../utils/campaigns'
+import { formatClock } from '../utils/sources'
+import SourceBadge from './SourceBadge.vue'
 
 defineProps({ open: { type: Boolean, default: false } })
 defineEmits(['close'])
 const jobStore = useJobStore()
 const campaign = computed(() => jobStore.campaign)
+// Where the video came from (platform, link, the part of a VOD that was clipped).
+const source = computed(() => jobStore.job?.source || {})
+const copiedSource = ref(false)
+async function copySource() {
+  try {
+    await navigator.clipboard.writeText(source.value.url)
+    copiedSource.value = true
+    setTimeout(() => { copiedSource.value = false }, 1500)
+  } catch { /* clipboard blocked: the link is selectable above */ }
+}
 const rules = computed(() => CAMPAIGNS[campaign.value.preset])
 const clips = computed(() => jobStore.clips.filter(c => jobStore.selected[c.id] && c.spec))
 const renderOf = (c) => jobStore.renders[c.id]
@@ -125,6 +148,9 @@ async function copy(c) {
 .q-count { font-size: 12.5px; flex: 1; }
 .q-close { border: none; background: none; color: var(--ink-faint); cursor: pointer; padding: 2px; }
 .q-close:hover { color: var(--ink); }
+.q-source { padding: 12px 16px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); }
+.q-source-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.q-source-link { color: var(--accent-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-campaign { padding: 16px; display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--border); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .q-empty { padding: 16px; margin: 0; }

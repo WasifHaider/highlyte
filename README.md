@@ -200,6 +200,30 @@ MISMATCH line at startup if they differ.
 cd renderer && npm test
 ```
 
+## Twitch and Kick
+
+Paste a Twitch or Kick link on the New project page; the box shows the
+platform and, for a VOD, its title and length. Working links:
+
+| Link | Example |
+|---|---|
+| Twitch VOD | `twitch.tv/videos/123456789` (also `twitch.tv/<channel>/v/123…`) |
+| Twitch clip | `clips.twitch.tv/<slug>`, `twitch.tv/<channel>/clip/<slug>` |
+| Kick VOD | `kick.com/<channel>/videos/<uuid>`, `kick.com/video/<uuid>` |
+| Kick clip | `kick.com/<channel>?clip=clip_…`, `kick.com/<channel>/clips/clip_…` |
+
+Channel pages, video lists and streams that are live right now are
+refused: use the VOD once the stream has ended (live recording is not
+supported). A VOD can run for many hours, so Highlyte processes at most
+`HIGHLYTE_MAX_SOURCE_S` seconds at a time (default 7200, two hours, which is
+what the free Groq speech-to-text allowance covers in an hour). Pick a
+"Part to clip" (From / To) for anything longer; only that part is downloaded,
+transcribed and ranked, and each clip downloads just its own stretch of the
+VOD. The export queue shows the source link, the part used and each clip's
+time in the whole VOD. Kick needs browser impersonation, which comes from
+`curl-cffi` (in `requirements.txt`): run `pip install -r requirements.txt`
+after updating.
+
 ## Uploading a video
 
 When YouTube blocks the download routes, or the video isn't on YouTube,

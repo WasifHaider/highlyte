@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import accounts, captions, db, projects, render, srt, storage
 from .accounts import Member, current_member
-from .pipeline import cache, clipprep, cut, groq_context, groq_llm, ingest, scoring, selection, transcript, uploads
+from .pipeline import cache, clipprep, cut, groq_context, groq_llm, ingest, scoring, selection, sources, transcript, uploads
 from .pipeline.segments import Segment
 from .pipeline.segments import from_dict as segment_from_dict
 from .spec import BrandKit, ClipStyle, Word, default_style, window_duration
@@ -105,6 +105,9 @@ class GenerateRequest(BaseModel):
     contentType: ContentType = "auto"
     clipLength: ClipLength = "standard"
     campaign: CampaignId = "none"
+    # Seconds into the video to process (Twitch / Kick VODs run for hours).
+    rangeStart: float | None = Field(None, ge=0, le=7 * 86400)
+    rangeEnd: float | None = Field(None, gt=0, le=7 * 86400)
 
     @field_validator("url")
     @classmethod
@@ -144,6 +147,9 @@ class Job:
     clip_length: str = "standard"
     # The campaign preset and post text (campaigns.CampaignState, as a dict).
     campaign: dict[str, Any] = field(default_factory=dict)
+    # Where the video came from, for the export queue: platform, kind, link,
+    # the part processed (rangeStartS / rangeEndS) and the video's length.
+    source: dict[str, Any] = field(default_factory=dict)
     # ranker.new_store(): each ranker window's answer, so Retry selection
     # after Groq's daily limit resumes instead of re-spending. Persisted.
     selection_state: dict[str, Any] | None = None
@@ -219,6 +225,8 @@ def _state_row(job: Job) -> dict[str, Any] | None:
     state["options"] = {"clipLength": job.clip_length}
     if job.campaign:
         state["options"]["campaign"] = job.campaign
+    if job.source:
+        state["options"]["source"] = job.source
     return state
 
 
@@ -226,7 +234,10 @@ def _selection_options(job: Job, segs: list[Segment] | None = None) -> selection
     """The job's selection settings, with content type "auto" resolved from
     the title, channel and transcript."""
     meta = job.video_meta or {}
-    opts = selection.SelectionOptions(content_type=job.content_type, language=job.language_used or job.language_requested,
+    content_type = job.content_type
+    if content_type == "auto" and (job.source or {}).get("platform") in ("twitch", "kick"):
+        content_type = "stream"  # a Twitch / Kick link is a stream whatever its title says
+    opts = selection.SelectionOptions(content_type=content_type, language=job.language_used or job.language_requested,
                                       length=_length_rule(job.clip_length))
     return opts.resolve(segs, title=meta.get("title"), channel=meta.get("channel"))
 
@@ -260,6 +271,27 @@ def _campaign_of(row: dict[str, Any]) -> dict[str, Any]:
         return CampaignState().model_dump()
 
 
+def _source_of(row: dict[str, Any]) -> dict[str, Any]:
+    raw = ((row.get("selection_state") or {}).get("options") or {}).get("source")
+    if isinstance(raw, dict) and raw:
+        return raw
+    return _source_info(row.get("url"))
+
+
+def _source_info(url: str | None, window: tuple[float, float] | None = None) -> dict[str, Any]:
+    """The job's `source` before anything is downloaded."""
+    if not url or uploads.is_upload(url):
+        return {"platform": "upload", "kind": "upload"}
+    try:
+        s = sources.classify(url)
+    except sources.SourceError:
+        return {"platform": sources.platform_of(url), "kind": "other", "url": url}
+    out: dict[str, Any] = {"platform": s.platform, "kind": s.kind, "url": s.url}
+    if window:
+        out["rangeStartS"], out["rangeEndS"] = window
+    return out
+
+
 def _job_from_row(row: dict[str, Any]) -> Job:
     return Job(
         id=row["id"], url=row["url"], status=row["status"], error=row.get("error"),
@@ -273,6 +305,7 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         content_type=row.get("content_type") or "auto",
         clip_length=((row.get("selection_state") or {}).get("options") or {}).get("clipLength") or "standard",
         campaign=_campaign_of(row),
+        source=_source_of(row),
         selection_state=row.get("selection_state"),
         created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
     )
@@ -404,6 +437,16 @@ def _with_source_url(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _with_vod_times(clips: list[dict[str, Any]], source: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """When only part of a long VOD was processed, each clip's time in the
+    whole VOD (what to look for when checking the source)."""
+    offset = float((source or {}).get("rangeStartS") or 0.0)
+    if not offset:
+        return clips
+    return [{**c, "vodStart": round(offset + float(c.get("start") or 0.0), 2),
+             "vodStartLabel": ingest.duration_label(offset + float(c.get("start") or 0.0))} for c in clips]
+
+
 def _clear_orphaned_pending_action(row: dict[str, Any], record: dict[str, Any]) -> None:
     """A clip rebuilt from the database (job not in memory, e.g. after a
     restart) may still carry a pending_action from before: the thread that
@@ -476,7 +519,33 @@ def _section_source(job: Job, meta: ingest.VideoMeta, report: bool = True) -> in
         job.progress = {"stage": stage, "percent": percent, "note": f"video for clips: {note}"}
         _persist_job(job, throttle=True)
 
-    return ingest.SectionSource(job.url, CACHE_DIR, meta.video_id, on_progress if report else None)
+    src = job.source or {}
+    return ingest.SectionSource(job.url, CACHE_DIR, meta.video_id, on_progress if report else None,
+                                offset=float(src.get("rangeStartS") or 0.0), per_section=bool(src.get("perSection")))
+
+
+def _ingest(job: Job, on_progress=None) -> ingest.VideoMeta:
+    """ingest.ingest for the job's link and time range; records what part of
+    the video is processed on job.source."""
+    src = job.source or {}
+    window = None
+    if src.get("rangeStartS") is not None and src.get("rangeEndS") is not None:
+        window = (float(src["rangeStartS"]), float(src["rangeEndS"]))
+    kwargs: dict[str, Any] = {"on_progress": on_progress} if on_progress else {}
+    if window is not None:
+        kwargs["window"] = window
+    meta = ingest.ingest(job.url, CACHE_DIR, **kwargs)
+    used = getattr(meta, "window", None)
+    info = {k: v for k, v in src.items() if k not in ("rangeStartS", "rangeEndS")}
+    if used:
+        info["rangeStartS"], info["rangeEndS"] = round(used[0], 2), round(used[1], 2)
+    full = getattr(meta, "full_duration", 0.0)
+    if full:
+        info["fullDurationS"] = round(full, 2)
+    # Long VODs are cut clip by clip, never downloaded whole.
+    info["perSection"] = bool(used) or (info.get("platform") in ("twitch", "kick") and info.get("kind") == "vod")
+    job.source = info
+    return meta
 
 
 def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], loudness: list[float],
@@ -551,7 +620,7 @@ def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], l
 
 def _run_selection_retry(job: Job, stored: dict[str, Any], partial: bool = False) -> None:
     try:
-        meta = ingest.ingest(job.url, CACHE_DIR)
+        meta = _ingest(job)
     except Exception as e:  # noqa: BLE001
         # The video is still there and Retry selection will try the
         # download again, so this stays retryable rather than a dead end.
@@ -581,7 +650,7 @@ def _run_pipeline(job: Job) -> None:
             job.progress = {"stage": stage, "percent": percent, "note": note}
             _persist_job(job, throttle=True)
 
-        meta = ingest.ingest(job.url, CACHE_DIR, on_progress=on_ingest_progress)
+        meta = _ingest(job, on_ingest_progress)
         job.video_meta = {
             "title": meta.title,
             "channel": meta.channel,
@@ -619,6 +688,35 @@ def _run_pipeline(job: Job) -> None:
         _persist_job(job)
 
 
+@app.get("/api/source")
+def inspect_source(url: str = Query(..., max_length=2000), member: Member = Depends(current_member)) -> dict[str, Any]:
+    """What a pasted link is, for the New project form: its platform, title and
+    length, and whether it needs a time range. Rejects live streams, channels
+    and lists with the reason."""
+    try:
+        source = sources.classify(url)
+        if source.platform in ("twitch", "kick"):
+            info = ingest.probe(source.url)
+        else:
+            info = {"platform": source.platform, "kind": source.kind}
+    except sources.SourceError as e:
+        raise HTTPException(400, str(e)) from e
+    except ingest.NoDownloadRoute as e:
+        raise HTTPException(502, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, _short_download_error(e)) from e
+    limit = sources.max_source_s()
+    duration = float(info.get("duration") or 0)
+    return {**info, "url": source.url, "maxS": limit,
+            "needsRange": source.kind == "vod" and duration > limit + 0.5}
+
+
+def _short_download_error(e: Exception) -> str:
+    text = str(e).replace("ERROR: ", "").strip()
+    first = text.splitlines()[0] if text else "Couldn't read that link."
+    return first[:300]
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
@@ -632,8 +730,13 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/generate")
 def generate(req: GenerateRequest, member: Member = Depends(current_member)) -> dict[str, str]:
+    try:
+        source = sources.classify(req.url)
+        window = sources.check_window(req.rangeStart, req.rangeEnd, source)
+    except sources.SourceError as e:
+        raise HTTPException(400, str(e)) from e
     job_id = uuid.uuid4().hex[:12]
-    job = Job(id=job_id, url=req.url, team_id=member.team_id, created_by=member.user_id,
+    job = Job(id=job_id, url=source.url, source=_source_info(source.url, window), team_id=member.team_id, created_by=member.user_id,
               language_requested=req.language, brand_kit=member.brand_kit,
               content_type=req.contentType, clip_length=req.clipLength,
               campaign=CampaignState(preset=req.campaign).model_dump())
@@ -814,7 +917,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
             "clipLength": job.clip_length,
             "lengthLimits": _length_limits(job.clip_length, (job.campaign or {}).get("preset")),
             "campaign": job.campaign or CampaignState().model_dump(),
-            "clips": clips_out,
+            "source": job.source or _source_info(job.url),
+            "clips": _with_vod_times(clips_out, job.source),
             "progress": job.progress,
             "alternatesLeft": alternates_left,
         }
@@ -853,7 +957,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         "clipLength": clip_length,
         "lengthLimits": _length_limits(clip_length, campaign["preset"]),
         "campaign": campaign,
-        "clips": clips_out,
+        "source": _source_of(row),
+        "clips": _with_vod_times(clips_out, _source_of(row)),
         "progress": {},
         "alternatesLeft": alternates_left,
     }
@@ -935,11 +1040,13 @@ def retry_failed(job_id: str, member: Member = Depends(current_member)) -> dict[
     job = JOBS.get(job_id)
     if job is not None:
         status, url, language = job.status, job.url, job.language_requested
+        source = job.source
     else:
         row = db.get_job(job_id) or {}
         # A row left mid-processing by a dead process is listed as failed.
         status = "error" if row.get("status") not in ("done", "selection_failed") else row["status"]
         url, language = row.get("url"), row.get("language_requested")
+        source = _source_of(row)
     if status != "error":
         raise HTTPException(409, "Only a failed video can be retried.")
     if not url:
@@ -948,7 +1055,8 @@ def retry_failed(job_id: str, member: Member = Depends(current_member)) -> dict[
     new_id = uuid.uuid4().hex[:12]
     new_job = Job(id=new_id, url=url, team_id=member.team_id, created_by=member.user_id,
                   language_requested=language if language in ("hinglish", "english") else "hinglish",
-                  brand_kit=member.brand_kit)
+                  brand_kit=member.brand_kit,
+                  source={k: v for k, v in (source or {}).items() if k in ("platform", "kind", "url", "rangeStartS", "rangeEndS")})
     JOBS[new_id] = new_job
     _start_thread(_run_pipeline, new_job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     try:
@@ -1366,7 +1474,7 @@ def _action_meta(job: Job) -> ingest.VideoMeta:
     if (video_id or uploads.is_upload(job.url)) and duration > 0:
         return ingest.VideoMeta(video_id=video_id or "", title=meta.get("title") or "", channel=meta.get("channel") or "",
                                 duration=duration, audio_path="", thumbnail_url=None)
-    return ingest.ingest(job.url, CACHE_DIR)
+    return _ingest(job)
 
 
 def _revision_snapshot(job_id: str, idx: int, record: dict[str, Any]) -> dict[str, Any]:

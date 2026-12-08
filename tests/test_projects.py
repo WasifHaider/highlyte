@@ -53,7 +53,7 @@ def test_from_row_shape_and_fallback_thumbnail():
         "videoTitle": "Ep 1", "videoChannel": "Pod", "durationLabel": "2:05",
         "thumbnailUrl": "https://i.ytimg.com/vi/qt6YoGmksCc/hqdefault.jpg",
         "clipCount": 3, "progress": {}, "createdAt": "2026-09-24T10:00:00+00:00",
-        "language": None, "languageNote": None,
+        "language": None, "languageNote": None, "platform": "youtube",
     }
 
 

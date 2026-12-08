@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .pipeline import ingest
+from .pipeline import ingest, sources
 
 PROCESSING_STATUSES = {"queued", "transcribing", "analyzing", "preparing"}
 INTERRUPTED_ERROR = "Processing was interrupted by a server restart. Please submit the video again."
@@ -28,7 +28,9 @@ def thumbnail_url(video_id: str | None, stored: str | None) -> str | None:
     thumbnail address, which exists for every public video."""
     if stored:
         return stored
-    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else None
+    if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) and not re.fullmatch(r"v\d+", video_id):
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return None
 
 
 def _status_group(status: str) -> str:
@@ -58,6 +60,7 @@ def from_job(job: Any) -> dict[str, Any]:
         "createdAt": job.created_at,
         "language": job.language_used,
         "languageNote": job.language_note,
+        "platform": (getattr(job, "source", None) or {}).get("platform") or sources.platform_of(job.url),
     }
 
 
@@ -82,6 +85,7 @@ def from_row(row: dict[str, Any], clip_count: int) -> dict[str, Any]:
         "createdAt": row.get("created_at"),
         "language": row.get("language_used"),
         "languageNote": row.get("language_note"),
+        "platform": sources.platform_of(row.get("url")),
     }
 
 
