@@ -61,6 +61,8 @@ export const clipSpecSchema = z.object({
   // Pauses in the speech, [start, end] in the same time base as the words
   // (lib/tighten.ts). Missing on clips prepared before they were measured.
   silences: z.array(z.tuple([z.number(), z.number()])).default([]),
+  // Audio level of the cut file, 20 a second, 0-100 (trim editor waveform).
+  peaks: z.array(z.number()).default([]),
 })
 
 export const clipStyleSchema = z.object({

@@ -146,6 +146,9 @@ class ClipSpec(BaseModel):
     # word times), for tightening. Empty for clips prepared before pauses
     # were measured: those can only have filler words cut.
     silences: list[list[float]] = Field(default_factory=list)
+    # Audio level of the cut file, 20 values a second, 0-100, for the trim
+    # editor's waveform. Empty for clips prepared before it existed.
+    peaks: list[int] = Field(default_factory=list)
 
 
 def window_duration(spec: dict) -> float | None:

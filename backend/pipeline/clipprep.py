@@ -2,8 +2,8 @@
 padded 16:9 segment (only that part of the video, never the whole thing), time its words, analyse faces, upload the segment,
 and describe the result as a ClipSpec. The renderer (Remotion) draws the
 final 9:16 short from that spec; no finished video is made here. The
-segment carries an 8 s spare window either side of the clip, so a later
-nudge or "include the next sentence" edit never needs a re-cut.
+segment carries a spare window either side of the clip (SEGMENT_PAD_S, 20 s
+by default), so trimming and extending in the editor never need a re-cut.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .transcript import TranscriptSegment
 
 # Spare source video either side of the clip: nudges and "include the
 # next sentence" stay inside it, so they never need a re-cut.
-SEGMENT_PAD_S = 8.0
+SEGMENT_PAD_S = float(os.environ.get("HIGHLYTE_SEGMENT_PAD_S", "20"))
 
 # A face must show within this long of the clip start, or the clip gets a
 # "No face at start" QA flag.
@@ -155,6 +155,11 @@ def prepare_clip(
             os.remove(raw_path)
     width, height, fps = cut.probe_video(local_path)
     silences = cut.detect_silences(local_path)
+    try:
+        peaks = cut.audio_peaks(local_path)
+    except Exception as e:  # noqa: BLE001
+        print(f"[peaks] waveform failed for {filename}: {e}")
+        peaks = []
     thumb_path = make_poster(local_path, offset)
 
     on_step("timing captions")
@@ -204,5 +209,6 @@ def prepare_clip(
         viralityScore=max(0.0, min(10.0, round(clip.score, 1))),
         reframe=reframe_result,
         silences=silences,
+        peaks=peaks,
     )
     return PreparedClip(spec=spec, storage_key=storage_key, face_at_start=face_at_start, filename=filename)

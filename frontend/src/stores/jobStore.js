@@ -5,6 +5,7 @@ import {
   retrySelection as apiRetrySelection, saveClipStyle, startRender,
   saveBounds as apiSaveBounds, resetBounds as apiResetBounds,
   swapClip as apiSwapClip, regenerateClip as apiRegenerateClip,
+  getAlternatives as apiGetAlternatives, replaceClip as apiReplaceClip, undoClip as apiUndoClip,
 } from '../services/highlyteApi'
 import { layoutAllowed } from '../utils/clipStyle'
 import { toClipTime } from '@renderer/lib/timeline'
@@ -372,6 +373,43 @@ export const useJobStore = defineStore('job', {
         this.startPolling()
       } catch (e) {
         clip.actionError = apiErrorMessage(e, 'Failed to regenerate this clip')
+      }
+    },
+    // The Replace panel's list; throws so the panel can show the error.
+    async getAlternatives(clipId) {
+      return apiGetAlternatives(clipId)
+    },
+    // Swap in the picked moment. The clip keeps its look and edits that
+    // still fit; the old version can be put back with undoClip.
+    async replaceClip(clipId, moment) {
+      const clip = this.clips.find(c => c.id === clipId)
+      if (!clip) return false
+      clip.actionError = null
+      await this._beforeReplace(clipId)
+      try {
+        const res = await apiReplaceClip(clipId, moment)
+        clip.pendingAction = res.pendingAction
+        this.startPolling()
+        return true
+      } catch (e) {
+        clip.actionError = apiErrorMessage(e, 'Failed to replace this clip')
+        return false
+      }
+    },
+    async undoClip(clipId) {
+      const clip = this.clips.find(c => c.id === clipId)
+      if (!clip) return false
+      clip.actionError = null
+      await this._beforeReplace(clipId)
+      try {
+        await apiUndoClip(clipId)
+        this._dropRenders(clipId)
+        delete this.captionDrafts[clipId]
+        await this.refresh()
+        return true
+      } catch (e) {
+        clip.actionError = apiErrorMessage(e, 'Failed to undo')
+        return false
       }
     },
     // Before Swap/Regenerate: the clip is about to be replaced, so a queued

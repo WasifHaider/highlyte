@@ -90,6 +90,13 @@ def _length_rule(preset: str | None) -> scoring.LengthRule:
     return scoring.DEFAULT_LENGTH
 
 
+def _length_limits(preset: str | None) -> dict[str, float]:
+    """The job's clip length rule for the trim editor's warnings (the hard
+    trim limits stay MIN_CLIP_S / MAX_CLIP_S)."""
+    r = _length_rule(preset)
+    return {"min": r.min_s, "max": r.max_s, "low": r.low, "high": r.high}
+
+
 class GenerateRequest(BaseModel):
     url: str
     language: Literal["hinglish", "english"] = "hinglish"
@@ -353,6 +360,8 @@ def _clip_row_to_api(r: dict[str, Any]) -> dict[str, Any]:
         "boundsOriginal": r.get("bounds_original"),
         "boundsEdited": r.get("bounds_original") is not None,
         "revision": r.get("revision") or 0,
+        # Earlier versions of this clip (Replace moment), oldest first, for Undo.
+        "revisions": r.get("revisions") or [],
     }
 
 
@@ -364,6 +373,8 @@ def _with_source_url(record: dict[str, Any]) -> dict[str, Any]:
     out = dict(record)
     out.pop("wordsOriginal", None)
     out.pop("boundsOriginal", None)
+    # Revisions hold whole old specs; the client only needs how many.
+    out["undoCount"] = len(out.pop("revisions", None) or [])
     if out.get("spec"):
         out["spec"] = copy.deepcopy(out["spec"])
         download_url = out["downloadUrl"]
@@ -781,6 +792,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
             "selectionNote": job.selection_note,
             "selectionReport": job.selection_report,
             "contentType": job.content_type,
+            "clipLength": job.clip_length,
+            "lengthLimits": _length_limits(job.clip_length),
             "clips": clips_out,
             "progress": job.progress,
             "alternatesLeft": alternates_left,
@@ -804,6 +817,7 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         _clear_orphaned_pending_action(r, c)
         clips.append(c)
     clips_out, alternates_left = _status_clips(clips, row.get("alternates") or [])
+    clip_length = ((row.get("selection_state") or {}).get("options") or {}).get("clipLength") or "standard"
     return {
         "id": row["id"],
         "status": status_value,
@@ -815,6 +829,8 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         "selectionNote": row.get("selection_note"),
         "selectionReport": row.get("selection_report"),
         "contentType": row.get("content_type") or "auto",
+        "clipLength": clip_length,
+        "lengthLimits": _length_limits(clip_length),
         "clips": clips_out,
         "progress": {},
         "alternatesLeft": alternates_left,
@@ -845,8 +861,11 @@ def _purge_job(job_id: str, *, keep_upload: bool = False) -> None:
     source = job.url if job is not None else (db.get_job(job_id) or {}).get("url")
     rows = db.list_clips_for_job(job_id)
     keys = {r["storage_key"] for r in rows if r.get("storage_key")}
+    # Earlier versions kept for Undo have their own media.
+    keys |= {v["storage_key"] for r in rows for v in (r.get("revisions") or []) if v.get("storage_key")}
     if job is not None:
         keys |= {c["storageKey"] for c in job.clips if c.get("storageKey")}
+        keys |= {v["storage_key"] for c in job.clips for v in (c.get("revisions") or []) if v.get("storage_key")}
     render_keys = db.list_render_keys_for_job(job_id)
 
     db.delete_job(job_id)
@@ -948,6 +967,23 @@ def get_captions_srt(clip_id: str, member: Member = Depends(current_member)) -> 
         srt.build_srt(spec), media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="highlyte-{clip_id}.srt"'},
     )
+
+
+# Declared before /api/clips/{job_id}/{filename}, which would match it.
+@app.get("/api/clips/{clip_id}/alternatives")
+def get_clip_alternatives(clip_id: str, member: Member = Depends(current_member)) -> dict[str, Any]:
+    check_id(clip_id, "clip id")
+    job_id = _job_id_of_clip(clip_id)
+    _require_job(member, job_id)
+    with _SELECTION_LOCK:
+        job = _load_done_job(job_id)
+        record = next((c for c in job.clips if c["id"] == clip_id), None)
+        if record is None:
+            raise HTTPException(404, "clip not found")
+        items = clip_alternatives(job, record)
+        undo = len(record.get("revisions") or [])
+    groq_context.set_groq_keys(member.groq_key, member.groq_backup_key)
+    return {"alternatives": items, "canFindNew": groq_llm.build_chat() is not None, "undoCount": undo}
 
 
 @app.get("/api/clips/{job_id}/{filename}")
@@ -1163,32 +1199,58 @@ def _status_clips(clips: list[dict[str, Any]], alternates: list[dict[str, Any]])
     return out, (usable if clips else len(alternates))
 
 
-def _start_clip_action(clip_id: str, kind: str, member: Member) -> dict[str, Any]:
+def _load_done_job(job_id: str) -> Job:
+    """The job, rebuilt from Supabase when it is not in memory. Caller holds
+    _SELECTION_LOCK."""
+    job = JOBS.get(job_id)
+    if job is None:
+        row = db.get_job(job_id)
+        if row is None:
+            raise HTTPException(404, "job not found")
+        # Only installed into JOBS once it is known to be done, with its
+        # clips loaded: a job whose worker died with the old process
+        # must keep being reported by the status fallback as
+        # interrupted, not as still processing.
+        if row.get("status") != "done":
+            raise HTTPException(409, "Clips can be changed once the video is done.")
+        job = _job_from_row(row)
+        new_clips = []
+        for r in db.list_clips_for_job(job_id):
+            c = _clip_row_to_api(r)
+            _clear_orphaned_pending_action(r, c)
+            new_clips.append(c)
+        job.clips = new_clips
+        JOBS[job_id] = job
+    if job.status != "done":
+        raise HTTPException(409, "Clips can be changed once the video is done.")
+    return job
+
+
+def _usable_alternate(a: dict[str, Any], current: tuple[float, float], others: list[tuple[float, float]]) -> bool:
+    span = (a["start"], a["end"])
+    if scoring.span_overlap(span, current) >= selection.SAME_MOMENT_OVERLAP:
+        return False
+    return all(scoring.span_overlap(span, o) < scoring.MAX_OVERLAP for o in others)
+
+
+def _find_alternate(alternates: list[dict[str, Any]], choice: dict[str, float]) -> int | None:
+    """Index of the alternate the Replace panel showed, matched by its span
+    (indexes shift when another clip uses one up)."""
+    for i, a in enumerate(alternates):
+        if abs(a["start"] - choice["start"]) < 0.01 and abs(a["end"] - choice["end"]) < 0.01:
+            return i
+    return None
+
+
+def _start_clip_action(clip_id: str, kind: str, member: Member, choice: dict[str, float] | None = None) -> dict[str, Any]:
+    """kind: "swap" (the best saved alternate), "replace" (the alternate the
+    user picked in the Replace panel, `choice`) or "regenerate" (a new take
+    near this moment, one Groq call)."""
     check_id(clip_id, "clip id")
     job_id = _job_id_of_clip(clip_id)
     _require_job(member, job_id)
     with _SELECTION_LOCK:
-        job = JOBS.get(job_id)
-        if job is None:
-            row = db.get_job(job_id)
-            if row is None:
-                raise HTTPException(404, "job not found")
-            # Only installed into JOBS once it is known to be done, with its
-            # clips loaded: a job whose worker died with the old process
-            # must keep being reported by the status fallback as
-            # interrupted, not as still processing.
-            if row.get("status") != "done":
-                raise HTTPException(409, "Clips can be changed once the video is done.")
-            job = _job_from_row(row)
-            new_clips = []
-            for r in db.list_clips_for_job(job_id):
-                c = _clip_row_to_api(r)
-                _clear_orphaned_pending_action(r, c)
-                new_clips.append(c)
-            job.clips = new_clips
-            JOBS[job_id] = job
-        if job.status != "done":
-            raise HTTPException(409, "Clips can be changed once the video is done.")
+        job = _load_done_job(job_id)
         record = next((c for c in job.clips if c["id"] == clip_id), None)
         if record is None:
             raise HTTPException(404, "clip not found")
@@ -1198,15 +1260,21 @@ def _start_clip_action(clip_id: str, kind: str, member: Member) -> dict[str, Any
             raise HTTPException(409, "This clip is already being replaced.")
         if any(c.get("pendingAction") for c in job.clips if c["id"] != clip_id):
             raise HTTPException(409, "Another clip is being replaced. Wait for it to finish.")
+        current = (record["start"], record["end"])
+        others = [(c["start"], c["end"]) for c in job.clips if c["id"] != clip_id]
         if kind == "swap":
-            current = (record["start"], record["end"])
-            others = [(c["start"], c["end"]) for c in job.clips if c["id"] != clip_id]
             if pick_alternate(job.alternates, current, others) is None:
                 raise HTTPException(409, "No other moments left to swap in.")
+        elif kind == "replace":
+            i = _find_alternate(job.alternates, choice or {"start": -1, "end": -1})
+            if i is None:
+                raise HTTPException(409, "That moment is no longer available. Refresh the list.")
+            if not _usable_alternate(job.alternates[i], current, others):
+                raise HTTPException(409, "That moment overlaps another clip.")
         else:
             groq_context.set_groq_keys(member.groq_key, member.groq_backup_key)
             if groq_llm.build_chat() is None:
-                raise HTTPException(409, "Regenerate needs a Groq key. Add yours under Settings.")
+                raise HTTPException(409, "Finding a new take needs a Groq key. Add yours under Settings.")
         record["pendingAction"] = kind
         record["actionError"] = None
     try:
@@ -1214,7 +1282,8 @@ def _start_clip_action(clip_id: str, kind: str, member: Member) -> dict[str, Any
     except Exception:
         record["pendingAction"] = None
         raise
-    _start_thread(_run_clip_action, job, clip_id, kind, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
+    _start_thread(_run_clip_action, job, clip_id, kind, choice,
+                  groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"clipId": clip_id, "pendingAction": kind}
 
 
@@ -1245,9 +1314,71 @@ def _delete_clip_media(job_id: str, filename: str, storage_key: str | None) -> N
                 print(f"[r2] couldn't delete {key}: {e}")
 
 
-def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
+# Earlier versions kept per clip for Undo (their media is kept too).
+MAX_REVISIONS = int(os.environ.get("HIGHLYTE_MAX_REVISIONS", "3"))
+_REVISION_META = ("alternate", "kind", "at")
+
+
+def _action_meta(job: Job) -> ingest.VideoMeta:
+    """The job's video as SectionSource needs it, from what the job already
+    saved: no yt-dlp call, so a replacement cuts from the cached download
+    (data/cache, kept CACHE_TTL_DAYS / CACHE_MAX_GB). Falls back to ingest
+    for jobs saved without a video id or duration."""
+    meta = job.video_meta or {}
+    video_id = meta.get("videoId") or projects.youtube_id(job.url)
+    duration = float(meta.get("duration") or 0)
+    if (video_id or uploads.is_upload(job.url)) and duration > 0:
+        return ingest.VideoMeta(video_id=video_id or "", title=meta.get("title") or "", channel=meta.get("channel") or "",
+                                duration=duration, audio_path="", thumbnail_url=None)
+    return ingest.ingest(job.url, CACHE_DIR)
+
+
+def _revision_snapshot(job_id: str, idx: int, record: dict[str, Any]) -> dict[str, Any]:
+    """The clip as a row, everything Undo needs to put it back as it was,
+    edits included."""
+    row = {k: v for k, v in _clip_row(job_id, idx, record).items() if k not in ("id", "job_id", "idx")}
+    row["words_original"] = record.get("wordsOriginal")
+    row["bounds_original"] = record.get("boundsOriginal")
+    return row
+
+
+def _media_of(entry: dict[str, Any]) -> tuple[str, str | None]:
+    """(file name, R2 key) of a clip record or a revision row."""
+    path = entry.get("downloadUrl") or entry.get("download_path") or ""
+    key = entry.get("storageKey") if "storageKey" in entry else entry.get("storage_key")
+    return path.rsplit("/", 1)[-1], key
+
+
+def _layout_allowed(layout: str, reframe: dict[str, Any]) -> bool:
+    """Mirrors frontend utils/clipStyle.js layoutAllowed."""
+    faces = len(reframe.get("faces") or [])
+    if layout == "fit":
+        return True
+    if layout == "split":
+        shots = reframe.get("shots") or []
+        return any(sh.get("kind") == "two" for sh in shots) if shots else faces >= 2
+    return faces >= 1
+
+
+def preserved_style(old: dict[str, Any], new: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    """A replaced clip keeps the look the user chose (captions, colours,
+    fonts, shape, zoom, tighten, cutaways, and the layout when the new
+    moment can use it). The hook title belongs to the moment, so it comes
+    from the new clip."""
+    out = {**new, **{k: v for k, v in old.items() if k not in ("layout", "hookTitle", "showHook")}}
+    layout = old.get("layout")
+    out["layout"] = layout if layout and _layout_allowed(layout, spec.get("reframe") or {}) else new["layout"]
+    if out["layout"] == "split":
+        out["captionPosition"] = "middle"
+    out["hookTitle"] = new.get("hookTitle")
+    out["showHook"] = bool(new.get("hookTitle")) and (old.get("showHook", True) or not old.get("hookTitle"))
+    return out
+
+
+def _run_clip_action(job: Job, clip_id: str, kind: str, choice: dict[str, float] | None = None) -> None:
     record = next((c for c in job.clips if c["id"] == clip_id), None)
     idx = int(clip_id.rsplit("-", 1)[1])
+    verb = {"swap": "swap", "replace": "replace", "regenerate": "find a new take for"}.get(kind, "replace")
 
     def fail(message: str) -> None:
         if record is not None:
@@ -1260,8 +1391,11 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
     prepared: clipprep.PreparedClip | None = None
     # The replacement is cut to its own file name / R2 key, so the current
     # clip keeps playing (and rendering) from untouched media until the new
-    # one is committed, and a failure leaves it exactly as it was.
-    new_revision = ((record.get("revision") or 0) if record is not None else 0) + 1
+    # one is committed, and a failure leaves it exactly as it was. Revision
+    # numbers only grow (Undo never reuses one), so names never collide.
+    revs = record.get("revisions") or [] if record is not None else []
+    top = max([record.get("revision") or 0 if record is not None else 0] + [r.get("revision") or 0 for r in revs])
+    new_revision = top + 1
     new_filename = clipprep.clip_filename(idx, new_revision)
     try:
         stored = db.get_transcript(job.id)
@@ -1272,22 +1406,22 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
         current = (record["start"], record["end"])
         others = [(c["start"], c["end"]) for c in job.clips if c["id"] != clip_id]
 
-        if kind == "swap":
-            alt_idx = pick_alternate(job.alternates, current, others)
+        if kind in ("swap", "replace"):
+            if kind == "replace" and choice is not None:
+                alt_idx = _find_alternate(job.alternates, choice)
+                if alt_idx is not None and not _usable_alternate(job.alternates[alt_idx], current, others):
+                    alt_idx = None
+            else:
+                alt_idx = pick_alternate(job.alternates, current, others)
             if alt_idx is None:
-                fail("No other moments left to swap in.")
+                fail("No other moments left to swap in." if kind == "swap" else "That moment is no longer available.")
                 return
-            # Captured by value rather than by this index: the long
-            # prepare_clip below can take a while, and only one action per
-            # job runs at a time now, but removing by value rather than a
-            # possibly-stale index is cheap insurance against ever popping
-            # the wrong alternate (or raising IndexError) if that changes.
+            # Captured by value rather than by this index: removing by value
+            # is cheap insurance against ever popping the wrong alternate.
             picked_alt = job.alternates[alt_idx]
             new_clip = selection.alternate_to_clip(picked_alt)
             # Alternates were saved without a hook title (only the winners
-            # got the titles call), so a swapped-in clip used to arrive with
-            # no hook and the hook switched off. One small call fixes that
-            # when a key is set; without one the clip keeps code emphasis.
+            # got the titles call): one small call when a key is set.
             new_clip = selection.with_titles(new_clip)
         else:
             try:
@@ -1301,7 +1435,7 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
                 return
 
         try:
-            meta = ingest.ingest(job.url, CACHE_DIR)
+            meta = _action_meta(job)
         except Exception as e:  # noqa: BLE001
             fail(f"Couldn't fetch the video again: {e}.")
             return
@@ -1313,46 +1447,128 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
             revision=new_revision,
         )
         new_record = _clip_record(job.id, idx, new_clip, prepared, revision=new_revision)
-        old_style = record["style"]
-        new_record["style"] = {
-            **new_record["style"],
-            "captionPreset": old_style["captionPreset"],
-            "accent": old_style["accent"],
-            "captionPosition": old_style["captionPosition"],
-            # Styles saved before these fields existed lack them.
-            "font": old_style.get("font", "montserrat"),
-            "progressBar": old_style.get("progressBar", "off"),
-            "aspect": old_style.get("aspect", "9:16"),
-            "zoom": old_style.get("zoom", "off"),
-            "tighten": old_style.get("tighten", "off"),
-            "cutaway": old_style.get("cutaway", "fit"),
-            "captionFont": old_style.get("captionFont", "preset"),
-        }
+        new_record["style"] = preserved_style(record["style"], new_record["style"], new_record["spec"])
+        # The old version, edits included, becomes a revision Undo can bring back.
+        snapshot = {**_revision_snapshot(job.id, idx, record), "alternate": picked_alt, "kind": kind,
+                    "at": datetime.now(timezone.utc).isoformat()}
+        revisions = list(record.get("revisions") or []) + [snapshot]
+        if MAX_REVISIONS > 0:
+            pruned, revisions = revisions[:-MAX_REVISIONS], revisions[-MAX_REVISIONS:]
+        else:
+            pruned, revisions = revisions, []
+        new_record["revisions"] = revisions
         fields = {k: v for k, v in _clip_row(job.id, idx, new_record).items() if k != "id"}
-        fields |= {"words_original": None, "bounds_original": None, "pending_action": None, "action_error": None}
+        fields |= {"words_original": None, "bounds_original": None, "pending_action": None, "action_error": None,
+                   "revisions": revisions}
         db.update_clip_checked(clip_id, fields)
     except Exception as e:  # noqa: BLE001
         # Never committed: drop the half-made replacement; the old clip's
         # own file and object were never touched.
         _delete_clip_media(job.id, new_filename, prepared.storage_key if prepared is not None else None)
-        fail(f"Couldn't {'swap' if kind == 'swap' else 'regenerate'} this clip: {e}")
+        fail(f"Couldn't {verb} this clip: {e}")
         return
 
     for pos, c in enumerate(job.clips):
         if c["id"] == clip_id:
             job.clips[pos] = new_record
             break
-    # Saved and swapped in, so nothing points at the old media any more.
-    old_filename = (record.get("downloadUrl") or "").rsplit("/", 1)[-1]
-    old_key = record.get("storageKey")
-    if old_filename != new_filename:
-        _delete_clip_media(job.id, old_filename, old_key if old_key != new_record["storageKey"] else None)
-    if kind == "swap":
+    # Revisions that fell off the end take their media with them, unless
+    # something still kept points at the same file.
+    in_use = {_media_of(new_record)} | {_media_of(r) for r in revisions}
+    for old in pruned:
+        media = _media_of(old)
+        if media not in in_use and media[0]:
+            _delete_clip_media(job.id, media[0], media[1])
+    if picked_alt is not None:
         try:
             job.alternates.remove(picked_alt)
         except ValueError:
             pass  # already gone somehow; nothing left to remove
         _persist_job(job)
+
+
+def clip_alternatives(job: Job, record: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
+    """What the Replace panel lists: the saved runners-up this clip could
+    become (not the same moment, not clashing with the job's other clips),
+    best first, with a way to preview each."""
+    current = (record["start"], record["end"])
+    others = [(c["start"], c["end"]) for c in job.clips if c["id"] != record["id"]]
+    spec = record.get("spec") or {}
+    seg_start = record["start"] - float(spec.get("start") or 0)
+    seg_len = float((spec.get("source") or {}).get("duration") or 0)
+    yt = projects.youtube_id(job.url)
+    out: list[dict[str, Any]] = []
+    for a in job.alternates:
+        if not _usable_alternate(a, current, others):
+            continue
+        text = " ".join((a.get("text") or "").split())
+        item = {
+            "start": a["start"], "end": a["end"], "duration": round(a["end"] - a["start"], 1),
+            "startLabel": ingest.duration_label(a["start"]),
+            "text": text if len(text) <= 320 else text[:317].rstrip() + "…",
+            "score": round(float(a.get("score") or 0), 1), "reason": a.get("reason") or "", "tag": a.get("tag") or "",
+            "weak": "weak_pick" in (a.get("flags") or []),
+        }
+        if seg_len and seg_start - 0.01 <= a["start"] and a["end"] <= seg_start + seg_len + 0.01:
+            # Inside this clip's own spare video: play that part of it.
+            url = record.get("downloadUrl") or ""
+            rev = record.get("revision") or 0
+            item["preview"] = {"kind": "clip", "url": f"{url}?r={rev}" if rev else url,
+                               "from": round(a["start"] - seg_start, 2), "to": round(a["end"] - seg_start, 2)}
+        elif yt:
+            item["preview"] = {"kind": "youtube",
+                               "url": f"https://www.youtube-nocookie.com/embed/{yt}?start={int(a['start'])}&end={int(math.ceil(a['end']))}&autoplay=1"}
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+class ReplaceBody(BaseModel):
+    start: float
+    end: float
+
+
+@app.post("/api/clips/{clip_id}/replace")
+def replace_clip(clip_id: str, body: ReplaceBody = Body(...), member: Member = Depends(current_member)) -> dict[str, Any]:
+    return _start_clip_action(clip_id, "replace", member, {"start": body.start, "end": body.end})
+
+
+@app.post("/api/clips/{clip_id}/undo")
+def undo_clip(clip_id: str, member: Member = Depends(current_member)) -> dict[str, Any]:
+    """Put back the version this clip had before its last replacement, edits
+    included. The undone version's moment goes back on the alternates list."""
+    check_id(clip_id, "clip id")
+    job_id = _job_id_of_clip(clip_id)
+    _require_job(member, job_id)
+    idx = int(clip_id.rsplit("-", 1)[1])
+    with _SELECTION_LOCK:
+        job = _load_done_job(job_id)
+        pos, record = next(((i, c) for i, c in enumerate(job.clips) if c["id"] == clip_id), (None, None))
+        if record is None:
+            raise HTTPException(404, "clip not found")
+        if record.get("pendingAction"):
+            raise HTTPException(409, "This clip is being replaced. Wait for it to finish.")
+        revisions = list(record.get("revisions") or [])
+        if not revisions:
+            raise HTTPException(409, "Nothing to undo.")
+        rev, rest = revisions[-1], revisions[:-1]
+        row = {k: v for k, v in rev.items() if k not in _REVISION_META}
+        try:
+            db.update_clip_checked(clip_id, {**row, "revisions": rest, "pending_action": None, "action_error": None})
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, "Couldn't undo. Try again.") from e
+        restored = _clip_row_to_api({**row, "id": clip_id, "job_id": job_id, "idx": idx, "revisions": rest})
+        job.clips[pos] = restored
+        undone_media = _media_of(record)
+        if undone_media not in {_media_of(restored)} | {_media_of(r) for r in rest} and undone_media[0]:
+            _delete_clip_media(job_id, undone_media[0], undone_media[1])
+        alt = rev.get("alternate")
+        if alt and _find_alternate(job.alternates, alt) is None:
+            job.alternates.append(alt)
+            job.alternates.sort(key=lambda a: float(a.get("score") or 0), reverse=True)
+            _persist_job(job)
+    return {"clipId": clip_id, "undoCount": len(rest)}
 
 
 @app.post("/api/clips/{clip_id}/swap")

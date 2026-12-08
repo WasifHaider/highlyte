@@ -114,6 +114,32 @@ def detect_silences(path: str) -> list[list[float]]:
     return out
 
 
+PEAKS_PER_S = 20
+
+
+def audio_peaks(path: str, per_s: int = PEAKS_PER_S) -> list[int]:
+    """Loudness of the file's audio, per_s values a second, 0-100 (a
+    square-root scale of the peak level, so speech fills the trim editor's
+    waveform). [] when there is no audio."""
+    import numpy as np
+
+    rate = 8000
+    proc = subprocess.run([
+        "ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error", "-i", path, "-vn",
+        "-ac", "1", "-ar", str(rate), "-f", "s16le", "-",
+    ], capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    step = rate // per_s
+    n = len(samples) // step
+    if n == 0:
+        return []
+    frames = np.abs(samples[: n * step]).reshape(n, step).max(axis=1)
+    top = float(np.percentile(frames, 98)) or 1.0
+    return [int(round(min(1.0, (v / top)) ** 0.5 * 100)) for v in frames]
+
+
 # Card posters: a centre 9:16 crop, small enough to load instantly.
 THUMB_W = 360
 

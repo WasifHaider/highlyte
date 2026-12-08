@@ -28,8 +28,10 @@
         <Transition name="fade" mode="out-in">
           <div class="panel-body" :key="clip.id">
             <div class="panel-preview">
-              <RemotionPreview :spec="previewSpec" :clip-style="clip.style" :poster-url="clip.thumbUrl || null"
-                :shots-url="clip.shotsUrl || null" auto-play />
+              <RemotionPreview ref="preview" :spec="previewSpec" :clip-style="clip.style" :poster-url="clip.thumbUrl || null"
+                :shots-url="clip.shotsUrl || null" auto-play
+                :in-frame="loopRange ? loopRange.inFrame : null" :out-frame="loopRange ? loopRange.outFrame : null"
+                @frame="f => (playFrame = f)" />
               <div v-if="clip.pendingAction" class="panel-preview-busy" aria-hidden="true"></div>
             </div>
 
@@ -164,7 +166,8 @@
 
             <hr class="divider" />
 
-            <TrimControls :clip="clip" />
+            <TrimEditor :key="clip.id" :clip="clip" :limits="jobStore.job?.lengthLimits || null" :frame="playFrame"
+              @draft="b => (trimDraft = b)" @seek="f => preview?.seekTo(f)" @loop="r => onLoop(r)" />
 
             <hr class="divider" />
 
@@ -185,7 +188,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useJobStore } from '../stores/jobStore'
 import CaptionEditor from './CaptionEditor.vue'
-import TrimControls from './TrimControls.vue'
+import TrimEditor from './TrimEditor.vue'
 import RemotionPreview from './RemotionPreview.vue'
 import UiSelect from './ui/UiSelect.vue'
 import UiColorField from './ui/UiColorField.vue'
@@ -198,11 +201,25 @@ const SAVED_MESSAGE_MS = 1500
 const jobStore = useJobStore()
 const clip = computed(() => jobStore.clips.find(c => c.id === jobStore.editingClipId))
 const clipTime = computed(() => toClipTime(clip.value.spec))
-// Live caption edits preview before they're saved.
+// Live caption edits and a trim being dragged preview before they're saved.
+const trimDraft = ref(null)
+const playFrame = ref(null)
+const loopRange = ref(null)
+const preview = ref(null)
 const previewSpec = computed(() => {
   const draft = jobStore.captionDrafts[clip.value.id]
-  return draft ? { ...clip.value.spec, words: draft } : clip.value.spec
+  let spec = draft ? { ...clip.value.spec, words: draft } : clip.value.spec
+  if (trimDraft.value) spec = { ...spec, ...trimDraft.value }
+  return spec
 })
+function onLoop(range) {
+  loopRange.value = range
+  if (range) {
+    preview.value?.seekTo(range.inFrame)
+    preview.value?.play()
+  }
+}
+watch(() => clip.value?.id, () => { trimDraft.value = null; loopRange.value = null; playFrame.value = null })
 const closeBtn = ref(null)
 
 // Quiet "Saving…"/"Saved" feedback for style and trim changes, derived from

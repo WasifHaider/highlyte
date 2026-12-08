@@ -54,11 +54,12 @@
           :disabled="!!clip.pendingAction"
           @click="toggleEdit"
         >{{ isEditing ? 'Editing' : 'Edit' }}</button>
-        <button class="btn btn-secondary btn-sm" :disabled="swapDisabled || startingSwap" :title="swapTitle" @click="onSwap">
-          <BusyLabel :busy="startingSwap" idle="Swap scene" busy-text="Swap scene" spinner-size="12" />
+        <button class="btn btn-secondary btn-sm" :disabled="anyPending" :title="replaceTitle" @click="replaceOpen = true">
+          Replace moment
         </button>
-        <button class="btn btn-secondary btn-sm" :disabled="regenerateDisabled || startingRegenerate" :title="regenerateTitle" @click="onRegenerate">
-          <BusyLabel :busy="startingRegenerate" idle="Regenerate" busy-text="Regenerate" spinner-size="12" />
+        <button v-if="clip.undoCount" class="btn btn-ghost btn-sm" :disabled="anyPending || undoing" title="Put back the version before the last replace"
+          @click="onUndo">
+          <BusyLabel :busy="undoing" idle="Undo" busy-text="Undo" spinner-size="12" />
         </button>
         <a class="btn-ghost srt-link" :href="clipSrtUrl(clip.id)" download>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg>
@@ -92,6 +93,7 @@
         </div>
       </Transition>
     </div>
+    <ReplacePanel v-if="replaceOpen" :clip="clip" @close="replaceOpen = false" />
   </div>
 </template>
 
@@ -100,6 +102,7 @@ import { computed, ref, watch } from 'vue'
 import { useJobStore } from '../stores/jobStore'
 import { clipDownloadUrl, clipSrtUrl } from '../services/highlyteApi'
 import BusyLabel from './ui/BusyLabel.vue'
+import ReplacePanel from './ReplacePanel.vue'
 import { captionLines, lineText } from '@renderer/captions/edit'
 import { toClipTime } from '@renderer/lib/timeline'
 
@@ -126,19 +129,11 @@ const firstCaptionLine = computed(() => {
   return lines[0] ? lineText(lines[0]) : ''
 })
 const anyPending = computed(() => jobStore.clips.some(c => c.pendingAction))
-// swapsLeft is per clip: alternates that this clip could actually take
-// (not the same moment, not clashing with the other clips). Older backends
-// only send the job-level alternatesLeft.
-const swapsLeft = computed(() => props.clip.swapsLeft ?? jobStore.job?.alternatesLeft ?? 0)
-const swapDisabled = computed(() => anyPending.value || swapsLeft.value === 0)
-const swapTitle = computed(() => {
-  if (anyPending.value) return 'Another clip is being replaced. Wait for it to finish.'
-  if (swapsLeft.value === 0) return 'No other moments left to swap in for this clip.'
-  return `${swapsLeft.value} other moment${swapsLeft.value === 1 ? '' : 's'} available`
-})
-const regenerateDisabled = computed(() => anyPending.value)
-const regenerateTitle = computed(() => anyPending.value ? 'Another clip is being replaced. Wait for it to finish.' : '')
-const pendingText = computed(() => props.clip.pendingAction === 'swap' ? 'Swapping in another moment…' : 'Regenerating this clip…')
+const replaceTitle = computed(() => anyPending.value
+  ? 'Another clip is being replaced. Wait for it to finish.'
+  : 'Pick another moment from the video for this clip')
+const PENDING_TEXT = { swap: 'Swapping in another moment…', replace: 'Swapping in that moment…', regenerate: 'Finding a new take…' }
+const pendingText = computed(() => PENDING_TEXT[props.clip.pendingAction] || 'Replacing this clip…')
 const isEditing = computed(() => jobStore.editingClipId === props.clip.id)
 const posterFailed = ref(false)
 // A swapped or regenerated clip gets a new poster file; try it afresh.
@@ -155,25 +150,14 @@ function toggleEdit() {
   else jobStore.openEditor(props.clip.id)
 }
 
-// Shows a spinner for the brief window between the click and the store
-// setting clip.pendingAction (the request that starts the replace), on top
-// of the store's own pendingAction overlay that covers the rest of it.
-const startingSwap = ref(false)
-const startingRegenerate = ref(false)
-async function onSwap() {
-  startingSwap.value = true
+const replaceOpen = ref(false)
+const undoing = ref(false)
+async function onUndo() {
+  undoing.value = true
   try {
-    await jobStore.swapClip(props.clip.id)
+    await jobStore.undoClip(props.clip.id)
   } finally {
-    startingSwap.value = false
-  }
-}
-async function onRegenerate() {
-  startingRegenerate.value = true
-  try {
-    await jobStore.regenerateClip(props.clip.id)
-  } finally {
-    startingRegenerate.value = false
+    undoing.value = false
   }
 }
 </script>

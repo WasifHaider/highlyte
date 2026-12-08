@@ -91,6 +91,19 @@ export function regenerateClip(clipId) {
   return api.post(`/api/clips/${clipId}/regenerate`).then(r => r.data)
 }
 
+// The Replace panel: the moments this clip could become, best first.
+export function getAlternatives(clipId) {
+  return api.get(`/api/clips/${clipId}/alternatives`).then(r => r.data)
+}
+
+export function replaceClip(clipId, moment) {
+  return api.post(`/api/clips/${clipId}/replace`, { start: moment.start, end: moment.end }).then(r => r.data)
+}
+
+export function undoClip(clipId) {
+  return api.post(`/api/clips/${clipId}/undo`).then(r => r.data)
+}
+
 export function clipSrtUrl(clipId) {
   return `${baseURL}/api/clips/${clipId}/captions.srt`
 }
