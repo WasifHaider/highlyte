@@ -1326,6 +1326,7 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
             "zoom": old_style.get("zoom", "off"),
             "tighten": old_style.get("tighten", "off"),
             "cutaway": old_style.get("cutaway", "fit"),
+            "captionFont": old_style.get("captionFont", "preset"),
         }
         fields = {k: v for k, v in _clip_row(job.id, idx, new_record).items() if k != "id"}
         fields |= {"words_original": None, "bounds_original": None, "pending_action": None, "action_error": None}

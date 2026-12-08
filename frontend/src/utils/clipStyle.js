@@ -1,3 +1,5 @@
+import { CAPTION_GROUPS, CAPTION_PRESETS } from '@renderer/captions/presets'
+
 export const LAYOUTS = [
   { value: 'follow', label: 'Follow face', minFaces: 1 },
   { value: 'speaker', label: 'Follow speaker', minFaces: 1 },
@@ -49,10 +51,21 @@ export const CUTAWAYS = [
 
 export const DEFAULT_BRAND_KIT = { accent: '#FFD400', font: 'montserrat', progressBar: 'off' }
 
-export const PRESETS = [
-  { value: 'karaoke', label: 'Karaoke highlight' },
-  { value: 'pop', label: 'Pop word-by-word' },
-  { value: 'clean', label: 'Clean subtitle' },
+// Caption styles come from the renderer's table (31 in three groups), so
+// the picker, the preview and the export share one list.
+export const PRESETS = CAPTION_PRESETS.filter(p => !p.hidden).map(p => ({
+  value: p.id, label: `${CAPTION_GROUPS.find(g => g.id === p.group).label} · ${p.label}`,
+}))
+
+export const DEFAULT_CAPTION_PRESET = 'bold-pop'
+
+// Font for captions: the style's own, or a brand font over it.
+export const CAPTION_FONTS = [
+  { value: 'preset', label: "Style's own font" },
+  { value: 'montserrat', label: 'Montserrat' },
+  { value: 'poppins', label: 'Poppins' },
+  { value: 'anton', label: 'Anton' },
+  { value: 'bebas', label: 'Bebas Neue' },
 ]
 
 // With per-shot tracks a clip can have >= 2 faces overall (e.g. two

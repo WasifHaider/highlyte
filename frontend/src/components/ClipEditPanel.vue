@@ -43,6 +43,12 @@
               <span class="muted">Show hook title</span>
             </label>
 
+            <div class="field">
+              <span class="field-label" id="edit-captions-label">Caption style</span>
+              <CaptionPicker :model-value="clip.style.captionPreset" :accent="clip.style.accent"
+                :disabled="!!clip.pendingAction" @update:model-value="v => set({ captionPreset: v })" />
+            </div>
+
             <div class="grid-2">
               <label class="field" for="edit-layout-select">
                 <span class="field-label" id="edit-layout-label">Layout</span>
@@ -53,17 +59,6 @@
                   :options="layoutOptions"
                   :disabled="!!clip.pendingAction"
                   @update:model-value="v => set({ layout: v })"
-                />
-              </label>
-              <label class="field" for="edit-captions-select">
-                <span class="field-label" id="edit-captions-label">Captions</span>
-                <UiSelect
-                  id="edit-captions-select"
-                  labelledby="edit-captions-label"
-                  :model-value="clip.style.captionPreset"
-                  :options="captionOptions"
-                  :disabled="!!clip.pendingAction"
-                  @update:model-value="v => set({ captionPreset: v })"
                 />
               </label>
               <label class="field" for="edit-position-select">
@@ -122,7 +117,7 @@
                 />
               </label>
               <label class="field" for="edit-font-select">
-                <span class="field-label" id="edit-font-label">Font</span>
+                <span class="field-label" id="edit-font-label">Hook font</span>
                 <UiSelect
                   id="edit-font-select"
                   labelledby="edit-font-label"
@@ -130,6 +125,17 @@
                   :options="FONTS"
                   :disabled="!!clip.pendingAction"
                   @update:model-value="v => set({ font: v })"
+                />
+              </label>
+              <label class="field" for="edit-caption-font-select">
+                <span class="field-label" id="edit-caption-font-label">Caption font</span>
+                <UiSelect
+                  id="edit-caption-font-select"
+                  labelledby="edit-caption-font-label"
+                  :model-value="clip.style.captionFont || 'preset'"
+                  :options="CAPTION_FONTS"
+                  :disabled="!!clip.pendingAction"
+                  @update:model-value="v => set({ captionFont: v })"
                 />
               </label>
               <label class="field" for="edit-progress-select">
@@ -183,7 +189,8 @@ import TrimControls from './TrimControls.vue'
 import RemotionPreview from './RemotionPreview.vue'
 import UiSelect from './ui/UiSelect.vue'
 import UiColorField from './ui/UiColorField.vue'
-import { ASPECTS, CUTAWAYS, FONTS, LAYOUTS, PRESETS, PROGRESS_BARS, TIGHTEN, ZOOMS, layoutAllowed } from '../utils/clipStyle'
+import { ASPECTS, CAPTION_FONTS, CUTAWAYS, FONTS, LAYOUTS, PROGRESS_BARS, TIGHTEN, ZOOMS, layoutAllowed } from '../utils/clipStyle'
+import CaptionPicker from './CaptionPicker.vue'
 import { toClipTime } from '@renderer/lib/timeline'
 
 const SAVED_MESSAGE_MS = 1500
@@ -225,7 +232,6 @@ const layoutOptions = computed(() => LAYOUTS.map(l => ({
   label: l.label + (l.value === clipTime.value.reframe.auto ? ' (auto)' : ''),
   disabled: !layoutAllowed(l.value, clipTime.value.reframe),
 })))
-const captionOptions = PRESETS.map(p => ({ value: p.value, label: p.label }))
 const positionOptions = [
   { value: 'lower', label: 'Lower third' },
   { value: 'middle', label: 'Middle' },

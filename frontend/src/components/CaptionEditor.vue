@@ -8,7 +8,27 @@
     <Transition name="fade" mode="out-in">
       <div v-if="!open" key="closed" class="captions-toggle">
         <button class="btn btn-secondary btn-sm" @click="start">Edit captions</button>
+        <button class="btn btn-secondary btn-sm" @click="startKeys">Key words</button>
         <button v-if="edited" class="btn btn-ghost btn-sm" :disabled="busy" @click="reset">Reset to original</button>
+      </div>
+      <div v-else-if="mode === 'keys'" key="keys" class="lines-wrap">
+        <div class="keys-hint faint">Tap a word: <span class="lvl lvl-1">marked</span> → <span class="lvl lvl-2">key</span> → plain. Key words show bigger, in the accent colour.</div>
+        <div class="lines">
+          <div v-for="line in lines" :key="line.index" class="line key-line">
+            <span class="time faint tabular mono">{{ clock(line.start - (props.start ?? 0)) }}</span>
+            <span class="key-words">
+              <button v-for="(w, i) in line.words" :key="i" type="button" class="key-word"
+                :class="'lvl-' + levelOf(line.from + i)" :aria-label="`${w.text}: ${LEVEL_NAMES[levelOf(line.from + i)]}`"
+                @click="cycle(line.from + i)">{{ w.text }}</button>
+            </span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn-save" :disabled="busy || !keysChanged" @click="save">
+            <BusyLabel :busy="busy" idle="Save key words" busy-text="Saving…" />
+          </button>
+          <button class="btn btn-ghost btn-sm" :disabled="busy" @click="cancel">Cancel</button>
+        </div>
       </div>
       <div v-else key="open" class="lines-wrap">
         <div class="lines">
@@ -33,7 +53,8 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { captionLines, editLine, lineText } from '@renderer/captions/edit'
+import { captionLines, cycleEmphasis, editLine, lineText } from '@renderer/captions/edit'
+import { emphasisLevel } from '@renderer/captions/anim'
 import { useJobStore } from '../stores/jobStore'
 import BusyLabel from './ui/BusyLabel.vue'
 
@@ -57,6 +78,10 @@ const jobStore = useJobStore()
 const MAX_WORD_CHARS = 40
 
 const open = ref(false)
+// 'text': edit line texts; 'keys': tap words to change their emphasis.
+const mode = ref('text')
+const keyWords = ref(null)
+const LEVEL_NAMES = ['plain', 'marked', 'key']
 const busy = ref(false)
 const error = ref('')
 // Keyed by line.index (a line's position in the whole, untrimmed clip), not
@@ -76,6 +101,7 @@ const lines = computed(() => {
 // Applied last line first, so each line's word index stays valid.
 const draft = computed(() => {
   if (!open.value) return null
+  if (mode.value === 'keys') return keyWords.value
   let out = props.words
   for (let i = lines.value.length - 1; i >= 0; i--) {
     const line = lines.value[i]
@@ -110,19 +136,48 @@ function overlongWordLine() {
   return null
 }
 
+const levelOf = i => emphasisLevel((keyWords.value ?? props.words)[i] || {})
+const keysChanged = computed(() => mode.value === 'keys' && keyWords.value !== null &&
+  keyWords.value.some((w, i) => emphasisLevel(w) !== emphasisLevel(props.words[i] || {})))
+function cycle(i) {
+  keyWords.value = cycleEmphasis(keyWords.value ?? props.words, i)
+}
+function startKeys() {
+  keyWords.value = props.words
+  error.value = ''
+  mode.value = 'keys'
+  open.value = true
+}
+
 function start() {
+  mode.value = 'text'
   texts.value = Object.fromEntries(lines.value.map(line => [line.index, lineText(line)]))
   error.value = ''
   open.value = true
 }
 function close() {
   open.value = false
+  keyWords.value = null
+  mode.value = 'text'
   texts.value = {}
 }
 function cancel() {
   close()
 }
 async function save() {
+  if (mode.value === 'keys') {
+    busy.value = true
+    error.value = ''
+    try {
+      await jobStore.saveCaptions(props.clipId, keyWords.value)
+      close()
+    } catch (e) {
+      error.value = e?.response?.data?.detail || 'Failed to save key words'
+    } finally {
+      busy.value = false
+    }
+    return
+  }
   const overlong = overlongWordLine()
   if (overlong) {
     error.value = `The line at ${clock(overlong.start - (props.start ?? 0))} has a word over ${MAX_WORD_CHARS} characters.`
@@ -172,4 +227,15 @@ async function reset() {
 }
 .btn-save:disabled { opacity: .6; cursor: default; }
 .error { margin-top: 4px; }
+.captions-toggle { flex-direction: row; flex-wrap: wrap; }
+.keys-hint { font-size: 12px; }
+.key-line { align-items: flex-start; }
+.key-words { display: flex; flex-wrap: wrap; gap: 4px; }
+.key-word {
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink); border-radius: 999px;
+  padding: 2px 8px; font: 500 12.5px var(--font-sans); cursor: pointer;
+}
+.lvl { padding: 0 6px; border-radius: 999px; }
+.lvl-1 { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.lvl-2 { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 700; }
 </style>

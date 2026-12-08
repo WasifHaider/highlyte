@@ -67,7 +67,7 @@ def test_prepare_clip_builds_spec(tmp_path, monkeypatch):
     assert (spec.start, spec.end) == (8.0, 22.0)
     assert spec.source.duration == 30.0          # segment 3.0-33.0
     assert spec.source.width == 1920 and spec.source.url == ""
-    assert [(w.text, w.start, w.emphasis) for w in spec.words] == [("hey", 8.2, True), ("there", 8.5, False)]
+    assert [(w.text, w.start, w.emphasis) for w in spec.words] == [("hey", 8.2, 2), ("there", 8.5, 0)]
     assert spec.wordsApprox is False
     assert spec.hookTitle == "Hook"
     assert spec.viralityScore == 10.0  # clamped

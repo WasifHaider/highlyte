@@ -4,7 +4,7 @@ import os
 import pytest
 from pydantic import ValidationError
 
-from backend.spec import BrandKit, ClipSpec, ClipStyle, brand_kit_from, default_style, render_hash, style_hash
+from backend.spec import BrandKit, ClipSpec, ClipStyle, Word, brand_kit_from, default_style, render_hash, style_hash
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "..", "renderer", "src", "__fixtures__", "clip-spec.json")
 
@@ -28,7 +28,7 @@ def _spec(**overrides) -> ClipSpec:
 def test_spec_defaults_version_and_emphasis():
     spec = _spec()
     assert spec.version == 2
-    assert spec.words[0].emphasis is False
+    assert spec.words[0].emphasis == 0
 
 
 def test_spec_rejects_out_of_range_virality():
@@ -48,7 +48,7 @@ def test_default_style_follows_spec():
     assert style.showHook is True
     assert style.hookTitle == "Big claim"
     assert style.accent == "#FFD400"
-    assert style.captionPreset == "karaoke"
+    assert style.captionPreset == "bold-pop"
 
 
 def test_default_style_hides_hook_when_missing():
@@ -135,7 +135,7 @@ def test_old_style_fingerprints_survive_the_new_fields():
                                        "hookTitle": None, "accent": "#FFD400", "captionPosition": "lower"})
     assert style_hash(legacy) == style_hash(a)
     import hashlib, json
-    old_payload = json.dumps({k: v for k, v in a.model_dump().items() if k not in ("font", "progressBar", "aspect", "zoom", "tighten", "cutaway")},
+    old_payload = json.dumps({k: v for k, v in a.model_dump().items() if k not in ("font", "progressBar", "aspect", "zoom", "tighten", "cutaway", "captionFont")},
                              sort_keys=True, separators=(",", ":"))
     assert style_hash(a) == hashlib.sha256(old_payload.encode()).hexdigest()[:16]
 
@@ -162,3 +162,30 @@ def test_brand_kit_from_ignores_missing_or_invalid_kits():
     assert brand_kit_from("nope") is None
     assert brand_kit_from({"font": "gone-font"}) is None
     assert brand_kit_from({"accent": "#123456"}) == BrandKit(accent="#123456")
+
+def test_emphasis_levels_read_old_booleans_and_keep_old_render_hashes():
+    old = [Word(text="a", start=0, end=1, emphasis=True), Word(text="b", start=1, end=2, emphasis=False)]
+    assert [w.emphasis for w in old] == [1, 0]
+    import hashlib, json
+    style = ClipStyle(layout="fit")
+    payload = {"style": {k: v for k, v in style.model_dump().items() if k not in ("font", "progressBar", "aspect", "zoom", "tighten", "cutaway", "captionFont")},
+               "words": [{"text": "a", "start": 0.0, "end": 1.0, "emphasis": True}, {"text": "b", "start": 1.0, "end": 2.0, "emphasis": False}]}
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    assert render_hash(style, old) == hashlib.sha256(data.encode()).hexdigest()[:16]
+    key = [Word(text="a", start=0, end=1, emphasis=2)]
+    assert render_hash(style, key) != render_hash(style, old[:1])
+    with pytest.raises(ValueError):
+        Word(text="a", start=0, end=1, emphasis=3)
+
+
+def test_caption_presets_mirror_the_renderer_table():
+    import re
+    from pathlib import Path
+    from typing import get_args
+    from backend.spec import CaptionPreset
+    src = (Path(__file__).parent.parent / "renderer/src/captions/presets.ts").read_text()
+    ids = re.findall(r"id: '([a-z0-9-]+)', label: '[^']+', group:", src)
+    assert len(ids) == 32
+    assert set(get_args(CaptionPreset)) == set(ids)
+    assert ClipStyle(layout="fit", captionPreset="neon", captionFont="anton").captionFont == "anton"
+    assert style_hash(ClipStyle(layout="fit", captionFont="anton")) != style_hash(ClipStyle(layout="fit"))

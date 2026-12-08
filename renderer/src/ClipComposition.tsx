@@ -25,7 +25,8 @@ export const ClipComposition: React.FC<ClipProps> = ({ spec, style, posterUrl, s
       <LayoutView spec={clip} layout={style.layout} aspect={style.aspect} zoom={style.zoom} posterUrl={posterUrl}
         shotsUrl={shotsUrl} cutaway={style.cutaway}
         timeline={timeline} words={words} />
-      <Captions words={words} preset={style.captionPreset} accent={style.accent} position={position} font={style.font} aspect={style.aspect} />
+      <Captions words={words} preset={style.captionPreset} accent={style.accent} position={position} font={style.font}
+        captionFont={style.captionFont} aspect={style.aspect} />
       {style.showHook && style.hookTitle ? <HookTitle text={style.hookTitle} font={style.font} aspect={style.aspect} /> : null}
       {style.progressBar === 'top' || style.progressBar === 'bottom'
         ? <ProgressBar edge={style.progressBar} color={style.accent} />

@@ -20,12 +20,25 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 LayoutKind = Literal["follow", "speaker", "split", "fit"]
-CaptionPreset = Literal["karaoke", "pop", "clean"]
+# Caption styles: the ids of renderer/src/captions/presets.ts (31 offered in
+# the picker, plus the hidden classic "pop" kept for old clips).
+CaptionPreset = Literal[
+    "bold-pop", "karaoke", "typewriter", "one-word", "neon", "pop-3d", "gradient", "beast",
+    "boxed", "subtitle", "highlight", "comic", "terminal", "soft-glass", "magazine", "highlighter",
+    "paper", "label", "sticker",
+    "clean", "minimal", "handwritten", "serif", "quiet", "editorial", "notebook", "script-mix",
+    "cinema", "lyric", "duo", "retro",
+    "pop",
+]
+# New clips start on the stacked word-by-word style.
+DEFAULT_CAPTION_PRESET = "bold-pop"
 # Caption and hook-title fonts (renderer/src/fonts.ts loads each one).
 FontId = Literal["montserrat", "poppins", "anton", "bebas"]
+# The caption font: the preset's own, or a brand font over it.
+CaptionFont = Literal["preset", "montserrat", "poppins", "anton", "bebas"]
 ProgressBar = Literal["off", "top", "bottom"]
 # Output shape; renderer/src/constants.ts has the pixel size of each.
 Aspect = Literal["9:16", "4:5", "1:1"]
@@ -45,7 +58,17 @@ class Word(BaseModel):
     text: str
     start: float
     end: float
-    emphasis: bool = False
+    # 0 none, 1 marked (a key word from the titles call), 2 key (the
+    # strongest word of its caption page, pipeline/words.py). Specs from
+    # before levels stored true/false, read here as 1/0.
+    emphasis: int = Field(0, ge=0, le=2)
+
+    @field_validator("emphasis", mode="before")
+    @classmethod
+    def _level(cls, v: object) -> object:
+        if isinstance(v, bool):
+            return int(v)
+        return 0 if v is None else v
 
 
 class Source(BaseModel):
@@ -147,6 +170,7 @@ class ClipStyle(BaseModel):
     zoom: Zoom = "off"
     tighten: Tighten = "off"
     cutaway: Cutaway = "fit"
+    captionFont: CaptionFont = "preset"
 
 
 class BrandKit(BaseModel):
@@ -170,6 +194,7 @@ def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
     kit = kit or BrandKit()
     return ClipStyle(
         layout=spec.reframe.auto,
+        captionPreset=DEFAULT_CAPTION_PRESET,
         showHook=spec.hookTitle is not None,
         hookTitle=spec.hookTitle,
         captionPosition="middle" if spec.reframe.auto == "split" else "lower",
@@ -183,7 +208,7 @@ def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
 # value they are left out of the fingerprints below, so a clip that doesn't
 # use them keeps the fingerprint (and the finished export) it already had.
 _LATER_FIELDS = {"font": "montserrat", "progressBar": "off", "aspect": "9:16", "zoom": "off", "tighten": "off",
-                 "cutaway": "fit"}
+                 "cutaway": "fit", "captionFont": "preset"}
 
 
 def _fingerprint_style(style: ClipStyle) -> dict:
@@ -201,11 +226,20 @@ def style_hash(style: ClipStyle) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _fingerprint_word(w: Word) -> dict:
+    # Levels 0/1 hash as the booleans they were before levels existed, so
+    # old clips keep their cached exports.
+    data = w.model_dump()
+    if data["emphasis"] in (0, 1):
+        data["emphasis"] = bool(data["emphasis"])
+    return data
+
+
 def render_hash(style: ClipStyle, words: list[Word], bounds: tuple[float, float] | None = None) -> str:
     """Fingerprint of everything an export depends on that a user can
     change: the style, the caption words and (once clips can be trimmed)
     the clip's bounds. Editing any of them must not reuse the old mp4."""
-    payload: dict = {"style": _fingerprint_style(style), "words": [w.model_dump() for w in words]}
+    payload: dict = {"style": _fingerprint_style(style), "words": [_fingerprint_word(w) for w in words]}
     if bounds is not None:
         payload["bounds"] = [round(bounds[0], 3), round(bounds[1], 3)]
     data = json.dumps(payload, sort_keys=True, separators=(",", ":"))

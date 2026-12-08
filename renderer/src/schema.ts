@@ -3,6 +3,7 @@
 // doesn't know about fails a test instead of a render.
 // Spec v2 stores times from file start; v1 from clip start (see lib/timeline.ts).
 import { z } from 'zod'
+import { CAPTION_PRESET_IDS } from './captions/presets'
 
 export const layoutSchema = z.enum(['follow', 'speaker', 'split', 'fit'])
 
@@ -10,7 +11,9 @@ export const wordSchema = z.object({
   text: z.string(),
   start: z.number(),
   end: z.number(),
-  emphasis: z.boolean().optional(),
+  // 0 none, 1 marked, 2 key word (captions/anim.ts emphasisLevel); specs
+  // from before levels store a boolean, true meaning 1.
+  emphasis: z.union([z.boolean(), z.literal(0), z.literal(1), z.literal(2)]).optional(),
 })
 
 export const trackPointSchema = z.object({
@@ -62,7 +65,8 @@ export const clipSpecSchema = z.object({
 
 export const clipStyleSchema = z.object({
   layout: layoutSchema,
-  captionPreset: z.enum(['karaoke', 'pop', 'clean']),
+  // Ids from captions/presets.ts (backend CaptionPreset mirrors them).
+  captionPreset: z.enum(CAPTION_PRESET_IDS as [string, ...string[]]),
   showHook: z.boolean(),
   hookTitle: z.string().max(80).nullable(),
   accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
@@ -78,6 +82,8 @@ export const clipStyleSchema = z.object({
   // fit = whole picture over a blurred copy, fill = its middle filling the
   // frame, hold = the previous shot's framing kept (lib/view.ts).
   cutaway: z.enum(['fit', 'fill', 'hold']).default('fit'),
+  // Caption font: the preset's own ('preset') or a brand font over it.
+  captionFont: z.enum(['preset', 'montserrat', 'poppins', 'anton', 'bebas']).default('preset'),
 })
 
 // posterUrl and shotsUrl are preview-only (the fit background in the browser
