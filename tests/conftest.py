@@ -15,6 +15,9 @@ for _key in [
     "REMOTION_FUNCTION_NAME", "REMOTION_SERVE_URL",
 ]:
     os.environ[_key] = ""
+# The ranker's retry pass waits before trying failed windows again; tests
+# don't wait.
+os.environ["HIGHLYTE_RANKER_RETRY_WAIT_S"] = "0"
 
 import pytest
 

@@ -102,7 +102,8 @@ def test_reframe_shots_default_and_round_trip():
         "auto": "split", "faces": [], "speakerTimeline": [],
         "shots": [{"start": 0.0, "end": 4.0, "kind": "two", "faceIds": [0, 1]}],
     })
-    assert new.model_dump()["shots"][0] == {"start": 0.0, "end": 4.0, "kind": "two", "faceIds": [0, 1]}
+    assert new.model_dump()["shots"][0] == {"start": 0.0, "end": 4.0, "kind": "two", "faceIds": [0, 1], "poster": None}
+    assert new.cutsExact is False and new.posters == 0
 
 
 def test_v2_fixture_round_trips_and_has_window():
@@ -134,7 +135,7 @@ def test_old_style_fingerprints_survive_the_new_fields():
                                        "hookTitle": None, "accent": "#FFD400", "captionPosition": "lower"})
     assert style_hash(legacy) == style_hash(a)
     import hashlib, json
-    old_payload = json.dumps({k: v for k, v in a.model_dump().items() if k not in ("font", "progressBar", "aspect", "zoom", "tighten")},
+    old_payload = json.dumps({k: v for k, v in a.model_dump().items() if k not in ("font", "progressBar", "aspect", "zoom", "tighten", "cutaway")},
                              sort_keys=True, separators=(",", ":"))
     assert style_hash(a) == hashlib.sha256(old_payload.encode()).hexdigest()[:16]
 
@@ -145,6 +146,7 @@ def test_new_style_fields_change_the_fingerprint():
     assert render_hash(ClipStyle(layout="fit", progressBar="top"), []) != render_hash(base, [])
     assert style_hash(ClipStyle(layout="fit", aspect="1:1")) != style_hash(base)
     assert style_hash(ClipStyle(layout="fit", zoom="dynamic")) != style_hash(base)
+    assert style_hash(ClipStyle(layout="fit", cutaway="hold")) != style_hash(base)
 
 
 def test_default_style_starts_from_the_brand_kit():

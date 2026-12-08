@@ -34,6 +34,11 @@ Zoom = Literal["off", "emphasis", "dynamic"]
 # Cutting dead air (renderer/src/lib/tighten.ts): pauses, or pauses and
 # filler words.
 Tighten = Literal["off", "pauses", "all"]
+# What the frame shows during a cutaway (a shot with no usable face, such as
+# B-roll or a screen): the whole picture letterboxed over a blurred copy
+# ("fit"), the middle of it filling the frame ("fill"), or the framing of
+# the shot before it kept as is ("hold").
+Cutaway = Literal["fit", "fill", "hold"]
 
 
 class Word(BaseModel):
@@ -83,6 +88,9 @@ class Shot(BaseModel):
     end: float
     kind: ShotKind
     faceIds: list[int]
+    # Index of this shot's still in the clip's shot-poster strip
+    # (clip_N.shots.jpg), used behind fit frames in the browser preview.
+    poster: int | None = None
 
 
 class Reframe(BaseModel):
@@ -92,6 +100,12 @@ class Reframe(BaseModel):
     speakerTimeline: list[SpeakerTurn]
     # Empty for clips analysed before shots existed; they render as before.
     shots: list[Shot] = Field(default_factory=list)
+    # True when shots start exactly on frame-accurate cuts (Phase 2,
+    # cutdetect.py). Older specs start shots between two 5 fps samples, so
+    # the renderer holds the framing through longer no-face blips for them.
+    cutsExact: bool = False
+    # How many stills the clip's shot-poster strip holds (0 = none made).
+    posters: int = 0
 
 
 class ClipSpec(BaseModel):
@@ -132,6 +146,7 @@ class ClipStyle(BaseModel):
     aspect: Aspect = "9:16"
     zoom: Zoom = "off"
     tighten: Tighten = "off"
+    cutaway: Cutaway = "fit"
 
 
 class BrandKit(BaseModel):
@@ -167,7 +182,8 @@ def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
 # Style fields added after renders were already cached. At their default
 # value they are left out of the fingerprints below, so a clip that doesn't
 # use them keeps the fingerprint (and the finished export) it already had.
-_LATER_FIELDS = {"font": "montserrat", "progressBar": "off", "aspect": "9:16", "zoom": "off", "tighten": "off"}
+_LATER_FIELDS = {"font": "montserrat", "progressBar": "off", "aspect": "9:16", "zoom": "off", "tighten": "off",
+                 "cutaway": "fit"}
 
 
 def _fingerprint_style(style: ClipStyle) -> dict:

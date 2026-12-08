@@ -27,16 +27,20 @@ api.interceptors.response.use(
   },
 )
 
-export function createJob(url, language = 'hinglish') {
-  return api.post('/api/generate', { url, language }).then(r => r.data)
+// opts: { contentType: 'auto'|'podcast'|'stream'|'talk'|'other',
+//         clipLength: 'short'|'standard'|'long' }; the server defaults both.
+export function createJob(url, language = 'hinglish', opts = {}) {
+  return api.post('/api/generate', { url, language, ...opts }).then(r => r.data)
 }
 
 export function getJobStatus(jobId) {
   return api.get(`/api/status/${jobId}`).then(r => r.data)
 }
 
-export function retrySelection(jobId) {
-  return api.post(`/api/jobs/${jobId}/select`).then(r => r.data)
+// partial: finish with what Groq's daily limit allows now instead of
+// pausing again (the job page offers it after a pause).
+export function retrySelection(jobId, { partial = false } = {}) {
+  return api.post(`/api/jobs/${jobId}/select`, null, { params: partial ? { partial: true } : {} }).then(r => r.data)
 }
 
 export function listProjects(params = {}) {
@@ -128,6 +132,6 @@ export const setMyBrandKit = kit => api.put('/api/me/brand-kit', kit).then(r => 
 // Video upload: the browser sends the parts straight to R2 (see uploader.js).
 export const startUpload = (file) =>
   api.post('/api/uploads', { filename: file.name, size: file.size, contentType: file.type || null }).then(r => r.data)
-export const completeUpload = (uploadId, parts, language) =>
-  api.post(`/api/uploads/${uploadId}/complete`, { parts, language }).then(r => r.data)
+export const completeUpload = (uploadId, parts, language, opts = {}) =>
+  api.post(`/api/uploads/${uploadId}/complete`, { parts, language, ...opts }).then(r => r.data)
 export const abortUpload = (uploadId) => api.delete(`/api/uploads/${uploadId}`)

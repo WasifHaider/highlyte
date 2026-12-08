@@ -107,9 +107,9 @@ export const useJobStore = defineStore('job', {
     },
   },
   actions: {
-    async submitUrl(url, language = 'hinglish') {
+    async submitUrl(url, language = 'hinglish', opts = {}) {
       this.error = null
-      const { job_id } = await createJob(url, language)
+      const { job_id } = await createJob(url, language, opts)
       return this.openNewJob(job_id)
     },
     // A job just created (from a link or an upload) becomes the current one.
@@ -175,11 +175,11 @@ export const useJobStore = defineStore('job', {
         this._timer = null
       }
     },
-    async retrySelection() {
+    async retrySelection({ partial = false } = {}) {
       if (!this.currentJobId) return
       this.error = null
       try {
-        await apiRetrySelection(this.currentJobId)
+        await apiRetrySelection(this.currentJobId, { partial })
         this.startPolling()
       } catch (e) {
         this.error = apiErrorMessage(e, 'Could not retry clip selection.')

@@ -34,6 +34,20 @@
             <BusyLabel :busy="submitting" idle="Generate" busy-text="Starting…" />
           </button>
         </div>
+        <div class="hero-options">
+          <label class="hero-option">
+            <span class="faint">Video type</span>
+            <select v-model="contentType" class="input input-sm" aria-label="Video type">
+              <option v-for="opt in CONTENT_TYPES" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+            </select>
+          </label>
+          <label class="hero-option">
+            <span class="faint">Clip length</span>
+            <select v-model="clipLength" class="input input-sm" aria-label="Clip length">
+              <option v-for="opt in CLIP_LENGTHS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+            </select>
+          </label>
+        </div>
         <template v-if="upload.enabled">
           <div v-if="upload.active" class="upload-row" aria-live="polite">
             <div class="upload-head">
@@ -90,7 +104,10 @@ import { UPLOAD_ACCEPT } from '../services/uploader'
 const RECENT_LIMIT = 6
 const HOME_SKELETON_COUNT = 4
 const { projects, loading, error, reload } = useProjects(() => ({ limit: RECENT_LIMIT }))
-const { url, language, submitting, error: generateError, LANGUAGES, onGenerate } = useGenerate()
+const {
+  url, language, contentType, clipLength, options, submitting, error: generateError,
+  LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, onGenerate,
+} = useGenerate()
 
 const router = useRouter()
 const upload = useUploadStore()
@@ -111,7 +128,7 @@ const uploadStats = computed(() => {
 async function startUpload(file) {
   if (!file || upload.active) return
   generateError.value = null
-  const jobId = await upload.upload(file, language.value)
+  const jobId = await upload.upload(file, language.value, options())
   if (jobId) router.push({ name: 'job', params: { id: jobId } })
 }
 
@@ -145,6 +162,9 @@ function onDrop(e) {
 }
 .hero-input { width: 100%; }
 .hero-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hero-options { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
+.hero-option { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.hero-option select { width: auto; padding: 4px 8px; height: 30px; }
 .hero-error { max-width: 560px; margin: 12px auto 0; text-align: left; }
 .hero-form { transition: border-color var(--ease), background var(--ease); }
 .drop-target { border-color: var(--accent); border-style: dashed; background: var(--accent-soft); }

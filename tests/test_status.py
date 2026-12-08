@@ -102,7 +102,7 @@ def test_retry_selection_restarts_selection(monkeypatch):
     assert r.status_code == 200 and r.json() == {"job_id": "feed00000001"}
     job = main.JOBS.pop("feed00000001")
     assert job.status == "analyzing" and job.error is None
-    assert ran == [(main._run_selection_retry, (job, stored))]
+    assert ran == [(main._run_selection_retry, (job, stored, False))]
 
 
 def test_retry_selection_second_call_conflicts_while_first_is_in_flight(monkeypatch):
@@ -158,6 +158,19 @@ def test_status_db_fallback_reports_alternates_left(monkeypatch):
     assert body["alternatesLeft"] == 1
 
 
+def test_alternates_left_counts_only_usable_ones():
+    clips = [{"id": "a", "start": 100.0, "end": 120.0}, {"id": "b", "start": 300.0, "end": 320.0}]
+    alts = [{"start": 305.0, "end": 325.0}, {"start": 500.0, "end": 520.0}]
+    left = main.swaps_left(alts, clips)
+    # 305-325 clashes with b, so clip a can't take it; b can (75% overlap
+    # with itself is a different enough take, as pick_alternate decides).
+    assert left == {"a": 1, "b": 2}
+    clash_only = [{"id": "a", "start": 100.0, "end": 120.0}, {"id": "b", "start": 300.0, "end": 320.0},
+                  {"id": "c", "start": 310.0, "end": 330.0}]
+    _, usable = main._status_clips(clash_only, [{"start": 305.0, "end": 325.0}])
+    assert usable == 0
+
+
 def test_status_db_fallback_reports_orphaned_pending_action_as_interrupted(monkeypatch):
     row = {**_clip_row(), "pending_action": "swap", "action_error": None}
     monkeypatch.setattr(main.db, "get_job", lambda job_id: _job_row())
@@ -174,3 +187,10 @@ def test_retry_selection_refused_does_not_install_the_job(monkeypatch):
     monkeypatch.setattr(main.db, "get_job", lambda job_id: _job_row(status="done"))
     assert client.post("/api/jobs/feed00000001/select").status_code == 409
     assert "feed00000001" not in main.JOBS
+
+
+def test_status_returns_the_selection_report_from_the_database(monkeypatch):
+    report = {"version": 1, "totalS": 120, "analysedS": 60, "skipped": [{"start": 60, "end": 120, "reason": "daily limit"}]}
+    monkeypatch.setattr(main.db, "get_job", lambda job_id: {**_job_row(), "selection_report": report})
+    monkeypatch.setattr(main.db, "list_clips_for_job", lambda job_id: [])
+    assert client.get("/api/status/feed00000001").json()["selectionReport"] == report

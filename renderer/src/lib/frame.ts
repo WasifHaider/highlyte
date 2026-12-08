@@ -57,6 +57,15 @@ export function framePlan(
     }
   }
 
+  if (view.kind === 'fill') {
+    // A cutaway cropped to fill the frame: the middle of the picture.
+    return {
+      primary: { crop: cropWindow(srcW, srcH, 0.5, OUT_W / OUT_H), boxH: OUT_H, top: 0, visible: true },
+      secondary,
+      fit: false,
+    }
+  }
+
   const isTwo = view.kind === 'two'
   const boxH = isTwo ? PANEL_H : OUT_H
   return {

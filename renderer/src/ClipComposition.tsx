@@ -6,10 +6,11 @@ import { LayoutView } from './layouts/LayoutView'
 import { ProgressBar } from './ProgressBar'
 import { captionPositionAt } from './lib/view'
 import { toClipTime } from './lib/timeline'
+import { onFrameGrid } from './lib/shots'
 import { buildTimeline, outputWords, toSource } from './lib/tighten'
 import type { ClipProps } from './schema'
 
-export const ClipComposition: React.FC<ClipProps> = ({ spec, style, posterUrl }) => {
+export const ClipComposition: React.FC<ClipProps> = ({ spec, style, posterUrl, shotsUrl }) => {
   const clip = useMemo(() => toClipTime(spec), [spec])
   // Tightening cuts dead air: the clip plays as kept pieces of the source,
   // and captions and zoom run on the shorter output timeline.
@@ -17,11 +18,12 @@ export const ClipComposition: React.FC<ClipProps> = ({ spec, style, posterUrl })
   const words = useMemo(() => outputWords(timeline, clip.words), [timeline, clip.words])
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
-  const tSource = timeline.tightened ? toSource(timeline, frame / fps) : frame / fps
-  const position = captionPositionAt(clip, style, tSource)
+  const tSource = onFrameGrid(timeline.tightened ? toSource(timeline, frame / fps) : frame / fps, clip.start, fps, clip.source.fps)
+  const position = captionPositionAt(clip, style, tSource, fps)
   return (
     <AbsoluteFill style={{ backgroundColor: 'black' }}>
       <LayoutView spec={clip} layout={style.layout} aspect={style.aspect} zoom={style.zoom} posterUrl={posterUrl}
+        shotsUrl={shotsUrl} cutaway={style.cutaway}
         timeline={timeline} words={words} />
       <Captions words={words} preset={style.captionPreset} accent={style.accent} position={position} font={style.font} aspect={style.aspect} />
       {style.showHook && style.hookTitle ? <HookTitle text={style.hookTitle} font={style.font} aspect={style.aspect} /> : null}

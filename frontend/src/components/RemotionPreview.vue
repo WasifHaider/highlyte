@@ -24,6 +24,9 @@ const props = defineProps({
   // The clip's still image, used by the preview as the blurred background
   // behind a fit frame (renders draw that background from the video).
   posterUrl: { type: String, default: null },
+  // One blurred still per camera shot (clip_N.shots.jpg), so the background
+  // behind a fit frame shows the current shot, as the export does.
+  shotsUrl: { type: String, default: null },
 })
 
 const host = ref(null)
@@ -69,6 +72,7 @@ function draw() {
   if (!root) return
   const inputProps = { spec: plain(props.spec), style: plain(props.clipStyle) }
   if (props.posterUrl) inputProps.posterUrl = props.posterUrl
+  if (props.shotsUrl) inputProps.shotsUrl = props.shotsUrl
   const key = JSON.stringify([inputProps, props.autoPlay])
   if (key === lastDrawn) return
   lastDrawn = key
@@ -105,7 +109,7 @@ onMounted(() => {
     rafId2 = requestAnimationFrame(markReady)
   })
 })
-watch(() => [props.spec, props.clipStyle, props.posterUrl], draw, { deep: true })
+watch(() => [props.spec, props.clipStyle, props.posterUrl, props.shotsUrl], draw, { deep: true })
 onBeforeUnmount(() => {
   if (rafId1 != null) cancelAnimationFrame(rafId1)
   if (rafId2 != null) cancelAnimationFrame(rafId2)

@@ -77,6 +77,23 @@ def test_swap_replaces_clip_and_uses_up_the_alternate(env):
     assert fields["words_original"] is None and fields["bounds_original"] is None and fields["pending_action"] is None
 
 
+def test_swap_writes_a_hook_title_when_a_key_is_set(env, monkeypatch):
+    job, _, _ = env
+    from tests.llm_fakes import FakeChat
+    chat = FakeChat([json.dumps([{"id": "c1", "hook_title": "Fresh hook", "emphasis": ["fresh"], "tag": "Key insight"}])])
+    monkeypatch.setattr(main.selection.groq_llm, "build_chat", lambda: chat)
+    seen = {}
+    real_prepare = main.clipprep.prepare_clip
+
+    def spy(**kw):
+        seen["clip"] = kw["clip"]
+        return real_prepare(**kw)
+
+    monkeypatch.setattr(main.clipprep, "prepare_clip", spy)
+    assert client.post(f"/api/clips/{JOB}-0/swap").status_code == 200
+    assert seen["clip"].hook_title == "Fresh hook" and seen["clip"].emphasis == ["fresh"]
+
+
 def test_swap_with_nothing_left_is_409(env):
     job, _, _ = env
     job.alternates = job.alternates[:1]
@@ -89,7 +106,7 @@ def test_regenerate_replaces_clip(env, monkeypatch):
     monkeypatch.setattr(main.groq_llm, "build_chat", lambda: object())
     seen = {}
 
-    def fake_regenerate(segs, loudness, current, avoid):
+    def fake_regenerate(segs, loudness, current, avoid, **kw):
         seen["current"], seen["avoid"] = current, avoid
         return selection.Clip(start=130.0, end=150.0, text="new", score=8.0, tag="Key insight", reason="better")
 
@@ -246,7 +263,7 @@ def test_swap_writes_a_new_revision_and_drops_the_old_media(env, monkeypatch, tm
     assert fields["revision"] == 1
     assert (job_dir / "clip_0_r1.mp4").exists()
     assert not (job_dir / "clip_0.mp4").exists()
-    assert deleted == [f"{JOB}/clip_0.mp4", f"{JOB}/clip_0.jpg"]  # segment and its poster
+    assert deleted == [f"{JOB}/clip_0.mp4", f"{JOB}/clip_0.jpg", f"{JOB}/clip_0.shots.jpg"]  # segment and its posters
     # The new name is served by the clip route.
     r = client.get(f"/api/clips/{JOB}/clip_0_r1.mp4")
     assert r.status_code == 200 and r.content == b"new"
@@ -262,7 +279,8 @@ def test_second_swap_replaces_revision_one_with_revision_two(env, monkeypatch, t
     assert seen["revision"] == 2
     assert job.clips[0]["downloadUrl"] == f"/api/clips/{JOB}/clip_0_r2.mp4"
     assert sorted(p.name for p in job_dir.iterdir()) == ["clip_0_r2.mp4"]
-    assert deleted == [f"{JOB}/clip_0.mp4", f"{JOB}/clip_0.jpg", f"{JOB}/clip_0_r1.mp4", f"{JOB}/clip_0_r1.jpg"]
+    assert deleted == [f"{JOB}/clip_0.mp4", f"{JOB}/clip_0.jpg", f"{JOB}/clip_0.shots.jpg",
+                       f"{JOB}/clip_0_r1.mp4", f"{JOB}/clip_0_r1.jpg", f"{JOB}/clip_0_r1.shots.jpg"]
 
 
 def test_failure_after_prepare_keeps_the_old_media(env, monkeypatch, tmp_path):
@@ -282,7 +300,7 @@ def test_failure_after_prepare_keeps_the_old_media(env, monkeypatch, tmp_path):
     assert (job_dir / "clip_0.mp4").read_bytes() == b"old"
     # The half-made replacement is cleaned up; the old object is not touched.
     assert not (job_dir / "clip_0_r1.mp4").exists()
-    assert deleted == [f"{JOB}/clip_0_r1.mp4", f"{JOB}/clip_0_r1.jpg"]
+    assert deleted == [f"{JOB}/clip_0_r1.mp4", f"{JOB}/clip_0_r1.jpg", f"{JOB}/clip_0_r1.shots.jpg"]
     assert [a["reason"] for a in job.alternates] == ["r1", "r2"]
 
 

@@ -108,6 +108,7 @@ const QA_LABELS = {
   weak_pick: 'Weaker pick',
   no_face_start: 'No face at start',
   shortened: 'Shortened, check the ending',
+  trimmed_setup: 'Starts at the hook (setup cut)',
 }
 
 const props = defineProps({
@@ -125,11 +126,15 @@ const firstCaptionLine = computed(() => {
   return lines[0] ? lineText(lines[0]) : ''
 })
 const anyPending = computed(() => jobStore.clips.some(c => c.pendingAction))
-const swapDisabled = computed(() => anyPending.value || jobStore.job?.alternatesLeft === 0)
+// swapsLeft is per clip: alternates that this clip could actually take
+// (not the same moment, not clashing with the other clips). Older backends
+// only send the job-level alternatesLeft.
+const swapsLeft = computed(() => props.clip.swapsLeft ?? jobStore.job?.alternatesLeft ?? 0)
+const swapDisabled = computed(() => anyPending.value || swapsLeft.value === 0)
 const swapTitle = computed(() => {
   if (anyPending.value) return 'Another clip is being replaced. Wait for it to finish.'
-  if (jobStore.job?.alternatesLeft === 0) return 'No other moments left to swap in.'
-  return ''
+  if (swapsLeft.value === 0) return 'No other moments left to swap in for this clip.'
+  return `${swapsLeft.value} other moment${swapsLeft.value === 1 ? '' : 's'} available`
 })
 const regenerateDisabled = computed(() => anyPending.value)
 const regenerateTitle = computed(() => anyPending.value ? 'Another clip is being replaced. Wait for it to finish.' : '')

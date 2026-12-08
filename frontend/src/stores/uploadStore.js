@@ -32,7 +32,7 @@ export const useUploadStore = defineStore('upload', {
     },
     // Uploads `file` and starts its job. Returns the job id, or null when
     // the upload failed (see `error`) or was cancelled.
-    async upload(file, language) {
+    async upload(file, language, opts = {}) {
       if (this.active) return null
       this.error = uploadProblem(file)
       if (this.error) return null
@@ -55,7 +55,7 @@ export const useUploadStore = defineStore('upload', {
             this.bytesPerSecond = seconds > 0.5 ? loaded / seconds : 0
           },
         })
-        const { job_id } = await completeUpload(uploadId, parts, language)
+        const { job_id } = await completeUpload(uploadId, parts, language, opts)
         uploadId = null
         return useJobStore().openNewJob(job_id)
       } catch (e) {

@@ -73,9 +73,28 @@ MAX_ZIP_RENDERS = 60  # up to 12 clips in three shapes
 CLIP_REDIRECT_MAX_AGE_S = 600
 
 
+ContentType = Literal["auto", "podcast", "stream", "talk", "other"]
+ClipLength = Literal["short", "standard", "long"]
+
+# Clip length presets offered at upload. "standard" is the env default
+# (HIGHLYTE_CLIP_*; 15-60 s, best 20-45 s).
+CLIP_LENGTHS: dict[str, tuple[float, float, float, float]] = {
+    "short": (15.0, 35.0, 15.0, 30.0),
+    "long": (25.0, 60.0, 35.0, 55.0),
+}
+
+
+def _length_rule(preset: str | None) -> scoring.LengthRule:
+    if preset in CLIP_LENGTHS:
+        return scoring.LengthRule(*CLIP_LENGTHS[preset])
+    return scoring.DEFAULT_LENGTH
+
+
 class GenerateRequest(BaseModel):
     url: str
     language: Literal["hinglish", "english"] = "hinglish"
+    contentType: ContentType = "auto"
+    clipLength: ClipLength = "standard"
 
     @field_validator("url")
     @classmethod
@@ -107,6 +126,15 @@ class Job:
     language_note: str | None = None
     selection_note: str | None = None
     alternates: list[dict[str, Any]] = field(default_factory=list)
+    # selection.build_report: analysed vs total seconds, skipped windows,
+    # reject reasons. Shown as a banner and a "why not" list on the job page.
+    selection_report: dict[str, Any] | None = None
+    # What the user said the video is ("auto" until selection resolves it).
+    content_type: str = "auto"
+    clip_length: str = "standard"
+    # ranker.new_store(): each ranker window's answer, so Retry selection
+    # after Groq's daily limit resumes instead of re-spending. Persisted.
+    selection_state: dict[str, Any] | None = None
     # The starting style for this job's clips: the brand kit of the member
     # who started (or retried) it. In memory only; a job rebuilt after a
     # restart uses the default style.
@@ -161,6 +189,9 @@ def _persist_job(job: Job, *, throttle: bool = False) -> None:
         "team_id": job.team_id,
         "created_by": job.created_by,
         "alternates": job.alternates,
+        "selection_report": job.selection_report,
+        "content_type": job.content_type,
+        "selection_state": _state_row(job),
     }
     if job.video_meta:
         row["video_title"] = job.video_meta.get("title")
@@ -169,6 +200,21 @@ def _persist_job(job: Job, *, throttle: bool = False) -> None:
         row["video_id"] = job.video_meta.get("videoId")
         row["thumbnail_url"] = job.video_meta.get("thumbnailUrl")
     db.upsert_job(row)
+
+
+def _state_row(job: Job) -> dict[str, Any] | None:
+    state = dict(job.selection_state or {})
+    state["options"] = {"clipLength": job.clip_length}
+    return state
+
+
+def _selection_options(job: Job, segs: list[Segment] | None = None) -> selection.SelectionOptions:
+    """The job's selection settings, with content type "auto" resolved from
+    the title, channel and transcript."""
+    meta = job.video_meta or {}
+    opts = selection.SelectionOptions(content_type=job.content_type, language=job.language_used or job.language_requested,
+                                      length=_length_rule(job.clip_length))
+    return opts.resolve(segs, title=meta.get("title"), channel=meta.get("channel"))
 
 
 def _qa_flags(flags: list[str], face_at_start: bool | None) -> list[str]:
@@ -201,6 +247,10 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         language_used=row.get("language_used"), language_note=row.get("language_note"),
         selection_note=row.get("selection_note"),
         alternates=row.get("alternates") or [],
+        selection_report=row.get("selection_report"),
+        content_type=row.get("content_type") or "auto",
+        clip_length=((row.get("selection_state") or {}).get("options") or {}).get("clipLength") or "standard",
+        selection_state=row.get("selection_state"),
         created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
     )
 
@@ -322,6 +372,8 @@ def _with_source_url(record: dict[str, Any]) -> dict[str, Any]:
         # The card's poster, next to the segment (clip_2.mp4 -> clip_2.jpg).
         # Clips cut before posters existed 404 here; the card falls back.
         out["thumbUrl"] = storage.thumb_filename(download_url)
+        if (out["spec"].get("reframe") or {}).get("posters"):
+            out["shotsUrl"] = storage.shots_filename(download_url)
     return out
 
 
@@ -400,23 +452,43 @@ def _section_source(job: Job, meta: ingest.VideoMeta, report: bool = True) -> in
     return ingest.SectionSource(job.url, CACHE_DIR, meta.video_id, on_progress if report else None)
 
 
-def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], loudness: list[float]) -> None:
+def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], loudness: list[float],
+                        partial: bool = False) -> None:
     """Pick clips from the transcript, then cut and frame each one. A
     selection that cannot run is not an error: the transcript is kept and
-    the job waits in selection_failed for Retry selection."""
+    the job waits in selection_failed for Retry selection. If Groq's daily
+    limit runs out part-way, the job pauses there (selection_failed with
+    selectionReport.paused) and a retry resumes from the stored window
+    answers; `partial` instead finishes with what was analysed."""
     job.status = "analyzing"
     job.progress = {"stage": "analyzing", "percent": None, "note": "picking clips…"}
     _persist_job(job)
+    if job.selection_state is None:
+        job.selection_state = selection.ranker.new_store()
     try:
-        result = selection.select(segs, loudness)
+        opts = _selection_options(job, segs)
+        result = selection.select(segs, loudness, options=opts, store=job.selection_state,
+                                  pause_on_daily=not partial)
+    except selection.SelectionPaused as e:
+        job.status = "selection_failed"
+        job.error = str(e)
+        job.progress = {}
+        job.selection_report = {"version": selection.REPORT_VERSION, "paused": True, "windowsDone": e.done,
+                                "windows": e.total, "resumeAtS": round(e.resume_at, 2), "wait": e.wait,
+                                "totalS": round(max((w.end for sg in segs for w in sg.words[-1:]), default=0.0), 2),
+                                "analysedS": round(e.resume_at, 2), "skipped": []}
+        _persist_job(job)
+        return
     except selection.SelectionFailed as e:
         job.status = "selection_failed"
         job.error = str(e)
         job.progress = {}
         _persist_job(job)
         return
+    job.content_type = result.content_type or job.content_type
     job.selection_note = result.note
     job.alternates = result.alternates
+    job.selection_report = result.report
     clips = result.clips
     word_segments = transcript.word_segments(segs)
 
@@ -450,7 +522,7 @@ def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], l
     _persist_job(job)
 
 
-def _run_selection_retry(job: Job, stored: dict[str, Any]) -> None:
+def _run_selection_retry(job: Job, stored: dict[str, Any], partial: bool = False) -> None:
     try:
         meta = ingest.ingest(job.url, CACHE_DIR)
     except Exception as e:  # noqa: BLE001
@@ -463,7 +535,7 @@ def _run_selection_retry(job: Job, stored: dict[str, Any]) -> None:
         return
     try:
         segs = [segment_from_dict(d) for d in stored.get("segments") or []]
-        _select_and_prepare(job, meta, segs, stored.get("loudness") or [])
+        _select_and_prepare(job, meta, segs, stored.get("loudness") or [], partial=partial)
     except Exception as e:  # noqa: BLE001
         job.status = "error"
         job.error = str(e)
@@ -535,7 +607,8 @@ def health() -> dict[str, Any]:
 def generate(req: GenerateRequest, member: Member = Depends(current_member)) -> dict[str, str]:
     job_id = uuid.uuid4().hex[:12]
     job = Job(id=job_id, url=req.url, team_id=member.team_id, created_by=member.user_id,
-              language_requested=req.language, brand_kit=member.brand_kit)
+              language_requested=req.language, brand_kit=member.brand_kit,
+              content_type=req.contentType, clip_length=req.clipLength)
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -562,6 +635,8 @@ class UploadPart(BaseModel):
 class CompleteUploadBody(BaseModel):
     parts: list[UploadPart] = Field(min_length=1, max_length=10000)
     language: Literal["hinglish", "english"] = "hinglish"
+    contentType: ContentType = "auto"
+    clipLength: ClipLength = "standard"
 
 
 def _require_r2() -> None:
@@ -603,7 +678,8 @@ def complete_upload(upload_id: str, body: CompleteUploadBody,
         raise HTTPException(502, "Upload failed. Check your connection and try again.") from e
     job_id = uuid.uuid4().hex[:12]
     job = Job(id=job_id, url=f"{uploads.PREFIX}{upload_id}", team_id=member.team_id,
-              created_by=member.user_id, language_requested=body.language, brand_kit=member.brand_kit)
+              created_by=member.user_id, language_requested=body.language, brand_kit=member.brand_kit,
+              content_type=body.contentType, clip_length=body.clipLength)
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -644,9 +720,12 @@ def get_upload_thumb(upload_id: str, member: Member = Depends(current_member)) -
 
 
 @app.post("/api/jobs/{job_id}/select")
-def retry_selection(job_id: str, member: Member = Depends(current_member)) -> dict[str, str]:
+def retry_selection(job_id: str, partial: bool = False, member: Member = Depends(current_member)) -> dict[str, str]:
     """Re-run clip selection from the stored transcript after it failed
-    (usually Groq's daily limit). Download and transcription are skipped."""
+    (usually Groq's daily limit). Download and transcription are skipped,
+    and ranker windows already answered are reused (Job.selection_state).
+    `partial=true` finishes with what can be analysed now instead of
+    pausing again at the daily limit."""
     check_id(job_id, "job id")
     _require_job(member, job_id)
     with _SELECTION_LOCK:
@@ -665,6 +744,7 @@ def retry_selection(job_id: str, member: Member = Depends(current_member)) -> di
             raise HTTPException(409, "Clip selection can only be retried after it failed.")
         previous_error = job.error
         job.status, job.error, job.selection_note, job.clips = "analyzing", None, None, []
+        job.selection_report = None
         job.progress = {"stage": "analyzing", "percent": None, "note": "picking clips…"}
         job.brand_kit = member.brand_kit
         JOBS[job_id] = job
@@ -678,7 +758,8 @@ def retry_selection(job_id: str, member: Member = Depends(current_member)) -> di
             job.status, job.error = "selection_failed", previous_error
             _persist_job(job)
         raise HTTPException(409, "This video's transcript wasn't saved. Submit the video again.")
-    _start_thread(_run_selection_retry, job, stored, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
+    _start_thread(_run_selection_retry, job, stored, partial, groq_key=member.groq_key,
+                  groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
 
 
@@ -688,6 +769,7 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
     _require_job(member, job_id)
     job = JOBS.get(job_id)
     if job is not None:
+        clips_out, alternates_left = _status_clips(job.clips, job.alternates)
         return {
             "id": job.id,
             "status": job.status,
@@ -697,9 +779,11 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
             "language": job.language_used,
             "languageNote": job.language_note,
             "selectionNote": job.selection_note,
-            "clips": [_with_source_url(c) for c in job.clips],
+            "selectionReport": job.selection_report,
+            "contentType": job.content_type,
+            "clips": clips_out,
             "progress": job.progress,
-            "alternatesLeft": len(job.alternates),
+            "alternatesLeft": alternates_left,
         }
 
     # Not in memory (e.g. the backend restarted): rebuild it from Supabase.
@@ -719,6 +803,7 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         # clip, which is safe to retry.
         _clear_orphaned_pending_action(r, c)
         clips.append(c)
+    clips_out, alternates_left = _status_clips(clips, row.get("alternates") or [])
     return {
         "id": row["id"],
         "status": status_value,
@@ -728,9 +813,11 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         "language": row.get("language_used"),
         "languageNote": row.get("language_note"),
         "selectionNote": row.get("selection_note"),
-        "clips": [_with_source_url(c) for c in clips],
+        "selectionReport": row.get("selection_report"),
+        "contentType": row.get("content_type") or "auto",
+        "clips": clips_out,
         "progress": {},
-        "alternatesLeft": len(row.get("alternates") or []),
+        "alternatesLeft": alternates_left,
     }
 
 
@@ -766,7 +853,7 @@ def _purge_job(job_id: str, *, keep_upload: bool = False) -> None:
     JOBS.pop(job_id, None)
 
     for key in keys:
-        for k in (key, storage.thumb_filename(key)):
+        for k in (key, storage.thumb_filename(key), storage.shots_filename(key)):
             storage.delete_clip(k)
     for key in render_keys:
         storage.delete_clip(key)
@@ -1041,6 +1128,41 @@ def pick_alternate(
     return None
 
 
+def swaps_left(alternates: list[dict[str, Any]], clips: list[dict[str, Any]]) -> dict[str, int]:
+    """For each clip, how many saved alternates Swap could actually use: not
+    the same moment as that clip and not clashing with any other clip (the
+    same test pick_alternate applies). A plain len(alternates) counts ones
+    that every clip would refuse, so the button looked usable and then 409'd."""
+    out: dict[str, int] = {}
+    clips = [c for c in clips if c.get("start") is not None and c.get("end") is not None]
+    for c in clips:
+        current = (c["start"], c["end"])
+        others = [(o["start"], o["end"]) for o in clips if o["id"] != c["id"]]
+        n = 0
+        for a in alternates:
+            span = (a["start"], a["end"])
+            if scoring.span_overlap(span, current) >= selection.SAME_MOMENT_OVERLAP:
+                continue
+            if any(scoring.span_overlap(span, o) >= scoring.MAX_OVERLAP for o in others):
+                continue
+            n += 1
+        out[c["id"]] = n
+    return out
+
+
+def _status_clips(clips: list[dict[str, Any]], alternates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Clips as the status endpoint sends them, each with its own swapsLeft,
+    and the job-level count of alternates at least one clip could use."""
+    left = swaps_left(alternates, clips)
+    out = []
+    for c in clips:
+        api = _with_source_url(c)
+        api["swapsLeft"] = left.get(c["id"], 0)
+        out.append(api)
+    usable = sum(1 for a in alternates if any(swaps_left([a], clips).values()))
+    return out, (usable if clips else len(alternates))
+
+
 def _start_clip_action(clip_id: str, kind: str, member: Member) -> dict[str, Any]:
     check_id(clip_id, "clip id")
     job_id = _job_id_of_clip(clip_id)
@@ -1109,13 +1231,14 @@ def _delete_clip_media(job_id: str, filename: str, storage_key: str | None) -> N
         print(f"[clips] couldn't delete {job_id}/{filename}: {e}")
     try:
         if validation.CLIP_FILENAME_RE.fullmatch(filename or ""):
-            thumb = os.path.join(CLIPS_DIR, job_id, storage.thumb_filename(filename))
-            if os.path.exists(thumb):
-                os.remove(thumb)
+            for still in (storage.thumb_filename(filename), storage.shots_filename(filename)):
+                thumb = os.path.join(CLIPS_DIR, job_id, still)
+                if os.path.exists(thumb):
+                    os.remove(thumb)
     except Exception as e:  # noqa: BLE001
         print(f"[clips] couldn't delete poster for {job_id}/{filename}: {e}")
     if storage_key:
-        for key in (storage_key, storage.thumb_filename(storage_key)):
+        for key in (storage_key, storage.thumb_filename(storage_key), storage.shots_filename(storage_key)):
             try:
                 storage.delete_clip(key)
             except Exception as e:  # noqa: BLE001
@@ -1161,9 +1284,15 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
             # the wrong alternate (or raising IndexError) if that changes.
             picked_alt = job.alternates[alt_idx]
             new_clip = selection.alternate_to_clip(picked_alt)
+            # Alternates were saved without a hook title (only the winners
+            # got the titles call), so a swapped-in clip used to arrive with
+            # no hook and the hook switched off. One small call fixes that
+            # when a key is set; without one the clip keeps code emphasis.
+            new_clip = selection.with_titles(new_clip)
         else:
             try:
-                new_clip = selection.regenerate(segs, stored.get("loudness") or [], current, others)
+                new_clip = selection.regenerate(segs, stored.get("loudness") or [], current, others,
+                                                options=_selection_options(job, segs))
             except selection.SelectionFailed as e:
                 fail(str(e))
                 return
@@ -1196,6 +1325,7 @@ def _run_clip_action(job: Job, clip_id: str, kind: str) -> None:
             "aspect": old_style.get("aspect", "9:16"),
             "zoom": old_style.get("zoom", "off"),
             "tighten": old_style.get("tighten", "off"),
+            "cutaway": old_style.get("cutaway", "fit"),
         }
         fields = {k: v for k, v in _clip_row(job.id, idx, new_record).items() if k != "id"}
         fields |= {"words_original": None, "bounds_original": None, "pending_action": None, "action_error": None}

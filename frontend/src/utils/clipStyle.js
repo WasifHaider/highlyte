@@ -39,6 +39,14 @@ export const TIGHTEN = [
   { value: 'all', label: 'Cut pauses and um/uh' },
 ]
 
+// What the frame shows when the video cuts away from the speaker (B-roll,
+// a screen, any shot with no face): blur-fit is the default.
+export const CUTAWAYS = [
+  { value: 'fit', label: 'Whole picture, blurred behind' },
+  { value: 'fill', label: 'Fill the frame (crop the middle)' },
+  { value: 'hold', label: 'Keep the speaker framing' },
+]
+
 export const DEFAULT_BRAND_KIT = { accent: '#FFD400', font: 'montserrat', progressBar: 'off' }
 
 export const PRESETS = [

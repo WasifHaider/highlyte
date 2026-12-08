@@ -11,12 +11,16 @@ import re
 
 from .groq_llm import BadAnswer
 
-SHORTLIST_SIZE = 20
-MAX_TOKENS = 1500
+# Phase 1: the pass runs live, on the top candidates only, each shown as
+# its opening and ending (selection.compact_text) to keep it to ~1.5k tokens.
+SHORTLIST_SIZE = 14
+HEAD_WORDS = 25
+TAIL_WORDS = 12
+MAX_TOKENS = 600
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 
-PROMPT = """These are candidate short-form clips (Reels, Shorts, TikTok) cut from one podcast. Each is "<id>: <text>". The text mixes English with Roman-script Hindi/Urdu.
+PROMPT = """These are candidate short-form clips (Reels, Shorts, TikTok) cut from one {kind}. Each is "<id>: (<length>) <opening> … <ending>". {language_line}
 
 {clips}
 
@@ -27,14 +31,21 @@ Reply with ONLY a JSON array of every id, best first, no prose:
 """
 
 
-def rerank(chat, texts: list[str]) -> list[int] | None:
+_KINDS = {"podcast": "podcast or interview", "stream": "live stream or gaming video",
+          "talk": "talk or lecture"}
+_LANGUAGE_LINES = {"hinglish": "The text mixes English with Roman-script Hindi/Urdu.", "english": "The text is English."}
+
+
+def rerank(chat, texts: list[str], *, content_type: str = "other", language: str = "hinglish") -> list[int] | None:
     """Indices into `texts`, best first, or None when the call or its answer
     fails. Ids the model leaves out keep their original order at the end."""
     if chat is None or len(texts) < 2:
         return None
     clips = "\n\n".join(f"c{i + 1}: {t}" for i, t in enumerate(texts))
+    prompt = PROMPT.format(clips=clips, kind=_KINDS.get(content_type, "video"),
+                           language_line=_LANGUAGE_LINES.get(language, _LANGUAGE_LINES["english"]))
     try:
-        result = chat.complete(PROMPT.format(clips=clips), max_tokens=MAX_TOKENS)
+        result = chat.complete(prompt, max_tokens=MAX_TOKENS)
         if result.finish_reason == "length":
             raise BadAnswer("cut off at the token limit")
         match = _JSON_ARRAY_RE.search(result.content or "")

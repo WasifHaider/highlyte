@@ -28,7 +28,8 @@
         <Transition name="fade" mode="out-in">
           <div class="panel-body" :key="clip.id">
             <div class="panel-preview">
-              <RemotionPreview :spec="previewSpec" :clip-style="clip.style" :poster-url="clip.thumbUrl || null" auto-play />
+              <RemotionPreview :spec="previewSpec" :clip-style="clip.style" :poster-url="clip.thumbUrl || null"
+                :shots-url="clip.shotsUrl || null" auto-play />
               <div v-if="clip.pendingAction" class="panel-preview-busy" aria-hidden="true"></div>
             </div>
 
@@ -96,6 +97,17 @@
                   :options="TIGHTEN"
                   :disabled="!!clip.pendingAction"
                   @update:model-value="v => set({ tighten: v })"
+                />
+              </label>
+              <label class="field" for="edit-cutaway-select">
+                <span class="field-label" id="edit-cutaway-label">Cutaways</span>
+                <UiSelect
+                  id="edit-cutaway-select"
+                  labelledby="edit-cutaway-label"
+                  :model-value="clip.style.cutaway || 'fit'"
+                  :options="CUTAWAYS"
+                  :disabled="!!clip.pendingAction || clip.style.layout === 'fit'"
+                  @update:model-value="v => set({ cutaway: v })"
                 />
               </label>
               <label class="field" for="edit-zoom-select">
@@ -171,7 +183,7 @@ import TrimControls from './TrimControls.vue'
 import RemotionPreview from './RemotionPreview.vue'
 import UiSelect from './ui/UiSelect.vue'
 import UiColorField from './ui/UiColorField.vue'
-import { ASPECTS, FONTS, LAYOUTS, PRESETS, PROGRESS_BARS, TIGHTEN, ZOOMS, layoutAllowed } from '../utils/clipStyle'
+import { ASPECTS, CUTAWAYS, FONTS, LAYOUTS, PRESETS, PROGRESS_BARS, TIGHTEN, ZOOMS, layoutAllowed } from '../utils/clipStyle'
 import { toClipTime } from '@renderer/lib/timeline'
 
 const SAVED_MESSAGE_MS = 1500

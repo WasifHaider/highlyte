@@ -18,7 +18,8 @@ def test_variants_format_with_both_slots():
     for v in VARIANTS.values():
         text = v.template.format(transcript="TRANSCRIPT", n=6)
         assert "TRANSCRIPT" in text and "{" not in text.replace("{\"s\"", "").replace('[{"', "")
-    assert VARIANTS["current"].template == ranker.PROMPT and not VARIANTS["current"].clock
+    assert VARIANTS["current"].template == ranker.PROMPT and VARIANTS["current"].clock
+    assert not VARIANTS["v1"].clock
     assert VARIANTS["v2"].template == V2 and VARIANTS["v2"].clock
 
 
@@ -53,7 +54,7 @@ def test_recurrence_groups_the_same_moment_across_runs():
 def test_run_once_counts_drop_reasons(monkeypatch):
     from backend.pipeline import scoring
 
-    monkeypatch.setattr(scoring, "MIN_CLIP_S", 30.0)   # every 20 s pick is now too short
+    monkeypatch.setattr(scoring, "DEFAULT_LENGTH", scoring.LengthRule(30, 60, 30, 45))  # every 20 s pick is now too short
     rec = cs.RecordingChat(FakeChat([json.dumps([pick("u1", "u1"), pick("u2", "u2")])]))
     run = cs.run_once(transcript(), [], rec, "current", 1)
     assert run.rejects == {"too_short": 2}

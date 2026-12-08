@@ -5,7 +5,8 @@ import { framePlan, type FramePlan } from '../lib/frame'
 import { buildTimeline, toSource, type Timeline } from '../lib/tighten'
 import { switchTimes, zoomAt } from '../lib/zoom'
 import { resolveView } from '../lib/view'
-import type { ClipSpec, Layout, Word } from '../schema'
+import { activeShot, onFrameGrid } from '../lib/shots'
+import type { ClipSpec, Cutaway, Layout, Word } from '../schema'
 import { resolveSrc } from '../source'
 import { CroppedVideo } from './CroppedVideo'
 
@@ -14,13 +15,33 @@ const FADE_FRAMES = 2 // audio fade at each tightening cut, so cuts don't click
 // Below the shortest cut (MIN_CUT_S), so every cut in the preview is a seek.
 const PREVIEW_CUT_SHIFT_S = 0.1
 
+// The preview's background for one shot: its still in the clip's shot strip
+// (clip_N.shots.jpg, one pre-blurred 9:16 still per shot side by side).
+export function stripStyle(url: string, index: number, count: number): React.CSSProperties {
+  const n = Math.max(1, count)
+  const i = Math.min(Math.max(0, index), n - 1)
+  return {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: `${n * 100}% 100%`,
+    backgroundPosition: n > 1 ? `${(i / (n - 1)) * 100}% 0` : '0 0',
+    backgroundRepeat: 'no-repeat',
+  }
+}
+
+type Poster = { url?: string; shotsUrl?: string; index?: number | null; count?: number }
+
 // Behind a fit (letterboxed) frame. Rendering draws a blurred copy of the
 // video. The browser preview would need a second video element for that,
 // mounted and unmounted at every fit shot, which reloads and drifts out of
-// sync; there it uses the clip's still poster instead (or plain black when
-// none is given). This is the one place the preview differs from the render.
-const FitBackground: React.FC<{ src: string; trimBefore: number; posterUrl?: string }> = ({ src, trimBefore, posterUrl }) => {
+// sync; there it uses a still of the current shot from the clip's shot strip
+// (or, for clips made before strips, the clip's poster; or plain black).
+// This is the one place the preview differs from the render.
+const FitBackground: React.FC<{ src: string; trimBefore: number; poster: Poster }> = ({ src, trimBefore, poster }) => {
   if (getRemotionEnvironment().isPlayer) {
+    const { url: posterUrl, shotsUrl, index, count } = poster
+    if (shotsUrl && count && index !== null && index !== undefined) {
+      return <AbsoluteFill style={{ ...BLUR, ...stripStyle(shotsUrl, index, count) }} />
+    }
     return posterUrl ? (
       <AbsoluteFill style={BLUR}>
         <img src={posterUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
@@ -41,7 +62,7 @@ type PanelsProps = {
   srcW: number
   srcH: number
   outW: number
-  posterUrl?: string
+  poster: Poster
   volume?: (f: number) => number
   acceptableTimeShift?: number
 }
@@ -53,9 +74,9 @@ type PanelsProps = {
 // never restarts. The children keep the same slots in every frame and
 // layout (background, primary, secondary), so a camera cut or a layout
 // change only changes props on mounted elements and never remounts a video.
-const Panels: React.FC<PanelsProps> = ({ plan, src, trimBefore, srcW, srcH, outW, posterUrl, volume, acceptableTimeShift }) => (
+const Panels: React.FC<PanelsProps> = ({ plan, src, trimBefore, srcW, srcH, outW, poster, volume, acceptableTimeShift }) => (
   <>
-    {plan.fit ? <FitBackground src={src} trimBefore={trimBefore} posterUrl={posterUrl} /> : null}
+    {plan.fit ? <FitBackground src={src} trimBefore={trimBefore} poster={poster} /> : null}
     <CroppedVideo key="primary" src={src} trimBefore={trimBefore} srcW={srcW} srcH={srcH} boxW={outW}
       crop={plan.primary.crop} boxH={plan.primary.boxH} top={plan.primary.top} volume={volume}
       acceptableTimeShift={acceptableTimeShift} />
@@ -73,13 +94,15 @@ type Props = {
   aspect?: string
   zoom?: string
   posterUrl?: string
+  shotsUrl?: string
+  cutaway?: Cutaway
   // Tightening (lib/tighten.ts): the kept pieces and the words on the
   // output timeline. Without them the clip plays straight through.
   timeline?: Timeline
   words?: Word[]
 }
 
-export const LayoutView: React.FC<Props> = ({ spec, layout, aspect, zoom, posterUrl, timeline, words }) => {
+export const LayoutView: React.FC<Props> = ({ spec, layout, aspect, zoom, posterUrl, shotsUrl, cutaway, timeline, words }) => {
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
   const tl = useMemo(() => timeline ?? buildTimeline(spec, 'off'), [timeline, spec])
@@ -87,15 +110,20 @@ export const LayoutView: React.FC<Props> = ({ spec, layout, aspect, zoom, poster
   const tOut = frame / fps
   // Faces, shots and speakers are measured on the source; zoom follows the
   // words as they are heard.
-  const t = tl.tightened ? toSource(tl, tOut) : tOut
+  // ...and on the frame actually on screen: the video shows whole source
+  // frames from round(start * fps), so the framing switches on the same
+  // frame as the picture at a camera cut, not a frame early or late.
+  const t = onFrameGrid(tl.tightened ? toSource(tl, tOut) : tOut, spec.start, fps, spec.source.fps)
   const src = resolveSrc(spec.source.url)
   const { width: srcW, height: srcH } = spec.source
 
   const size = sizeFor(aspect)
   const switches = useMemo(() => switchTimes(outWords, tl.length), [outWords, tl.length])
   const z = zoomAt(tOut, outWords, zoom, tl.length, switches)
-  const plan = framePlan(spec, layout, resolveView(spec, layout, t), t, size, z)
-  const common = { plan, src, srcW, srcH, outW: size.width, posterUrl }
+  const plan = framePlan(spec, layout, resolveView(spec, layout, t, cutaway ?? 'fit', fps), t, size, z)
+  const shot = activeShot(spec.reframe.shots, t, fps)
+  const poster: Poster = { url: posterUrl, shotsUrl, index: shot?.poster, count: spec.reframe.posters }
+  const common = { plan, src, srcW, srcH, outW: size.width, poster }
 
   // pauseWhenBuffering (CroppedVideo) stops the timeline while any media
   // element loads. Without it the captions run on, the picture freezes,

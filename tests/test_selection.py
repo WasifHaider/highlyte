@@ -44,7 +44,7 @@ def test_select_end_to_end():
     assert first.flags == []
     assert result.clips[1].start == pytest.approx(25.0 - 0.22)
     assert result.note is None
-    assert "u1: baat" in chat.prompts[0]
+    assert "u1 [0:00]: baat" in chat.prompts[0]
 
 
 def test_select_notes_failed_titles():
@@ -56,12 +56,25 @@ def test_select_notes_failed_titles():
     assert result.note == "Hook titles could not be written this time."
 
 
-def test_select_flags_a_weak_pick_when_short_of_five():
+def test_select_puts_weak_picks_under_swap_instead_of_forcing_them():
+    from tests.llm_fakes import FakeChat
+
+    strong = pick("u1", "u1")
+    weak = pick("u3", "u3", standalone=0.6, hook=0.4)
+    chat = FakeChat([json.dumps([strong, weak]), "[]"])
+    result = selection.select(transcript(), [], chat=chat)
+    assert len(result.clips) == 1 and result.clips[0].flags == []
+    assert [a["flags"] for a in result.alternates] == [["weak_pick"]]
+    assert "Only 1 moment cleared the bar. 1 weaker one is available under Swap" in result.note
+
+
+def test_select_shows_marked_weak_picks_when_nothing_clears_the_bar():
     from tests.llm_fakes import FakeChat
 
     chat = FakeChat([json.dumps([pick("u1", "u1", standalone=0.6, hook=0.4)]), "[]"])
     result = selection.select(transcript(), [], chat=chat)
     assert result.clips[0].flags == ["weak_pick"]
+    assert selection.ALL_WEAK_NOTE in result.note
 
 
 def test_select_without_key_fails_visibly(monkeypatch):
@@ -134,7 +147,7 @@ def test_regenerate_picks_a_different_nearby_moment():
     assert clip is not None
     assert round(clip.start) == 75 and clip.hook_title == "Naya"   # u3 is the current moment
     # only units within 120 s of the clip are shown to the ranker
-    assert "u1:" in chat.prompts[0] and "u6:" in chat.prompts[0]
+    assert "u1 [" in chat.prompts[0] and "u6 [" in chat.prompts[0]
 
 
 def test_regenerate_returns_none_when_nothing_new():

@@ -39,10 +39,17 @@ def test_rank_uses_the_given_template_and_clock():
     assert chat.prompts[0] == f"CUSTOM {ranker.PICKS_PER_WINDOW}\nu1 [0:00]: baat chal rahi hai"
 
 
-def test_rank_defaults_to_the_production_prompt_without_clock():
+def test_rank_defaults_to_the_production_prompt_with_clock():
     chat = FakeChat(["[]"])
     ranker.rank(chat, units_of(1))
-    assert chat.prompts[0] == ranker.PROMPT.format(transcript="u1: baat chal rahi hai", n=ranker.PICKS_PER_WINDOW)
+    assert chat.prompts[0] == ranker.PROMPT.format(transcript="u1 [0:00]: baat chal rahi hai", n=ranker.PICKS_PER_WINDOW)
+
+
+def test_build_prompt_names_language_and_length():
+    p = ranker.build_prompt(language="english", length=(15, 60, 20, 45))
+    assert "The text is English." in p and "20-45 seconds" in p and "never under 15 or over 60" in p
+    assert "{transcript}" in p and "{n}" in p
+    assert "Roman-script" in ranker.build_prompt(language="hinglish")
 
 
 def test_windows_split_with_overlap(monkeypatch):
@@ -109,7 +116,7 @@ def test_rank_retries_a_bad_answer_once():
     chat = FakeChat(["not json", json.dumps([pick("u1", "u1")])])
     result = ranker.rank(chat, units_of(2))
     assert len(result.picks) == 1 and result.skipped == []
-    assert len(chat.prompts) == 2 and "u1: baat chal rahi hai" in chat.prompts[0]
+    assert len(chat.prompts) == 2 and "u1 [0:00]: baat chal rahi hai" in chat.prompts[0]
 
 
 def test_rank_treats_cut_off_answers_as_bad():

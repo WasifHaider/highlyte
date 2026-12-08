@@ -32,6 +32,12 @@ def is_enabled() -> bool:
     return get_client() is not None
 
 
+# Job columns added by later migrations. If the database hasn't had that
+# migration yet, the upsert is retried without them, so a backend deployed
+# before `supabase db push` still saves jobs (just without the new fields).
+OPTIONAL_JOB_COLUMNS = ("selection_report", "content_type", "selection_state")
+
+
 def upsert_job(row: dict[str, Any]) -> None:
     client = get_client()
     if client is None:
@@ -39,7 +45,15 @@ def upsert_job(row: dict[str, Any]) -> None:
     try:
         client.table("jobs").upsert(row).execute()
     except Exception as e:  # noqa: BLE001
-        print(f"[supabase] upsert_job failed: {e}")
+        missing = [c for c in OPTIONAL_JOB_COLUMNS if c in row and c in str(e)]
+        if not missing:
+            print(f"[supabase] upsert_job failed: {e}")
+            return
+        print(f"[supabase] jobs is missing {', '.join(missing)}; run the latest migration. Saving without them.")
+        try:
+            client.table("jobs").upsert({k: v for k, v in row.items() if k not in missing}).execute()
+        except Exception as e2:  # noqa: BLE001
+            print(f"[supabase] upsert_job failed: {e2}")
 
 
 def insert_clips(rows: list[dict[str, Any]]) -> None:

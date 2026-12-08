@@ -26,6 +26,8 @@ export const shotSchema = z.object({
   end: z.number(),
   kind: z.enum(['two', 'one', 'none']),
   faceIds: z.array(z.number().int()),
+  // Index into the clip's shot-poster strip (preview only, see LayoutView).
+  poster: z.number().int().nullable().optional(),
 })
 
 export const clipSpecSchema = z.object({
@@ -49,6 +51,9 @@ export const clipSpecSchema = z.object({
     faces: z.array(z.object({ id: z.number().int(), track: z.array(trackPointSchema) })),
     speakerTimeline: z.array(z.object({ t: z.number(), faceId: z.number().int() })),
     shots: z.array(shotSchema).default([]),
+    // Shots start exactly on frame-accurate cuts (backend cutdetect.py).
+    cutsExact: z.boolean().default(false),
+    posters: z.number().int().min(0).default(0),
   }),
   // Pauses in the speech, [start, end] in the same time base as the words
   // (lib/tighten.ts). Missing on clips prepared before they were measured.
@@ -69,11 +74,17 @@ export const clipStyleSchema = z.object({
   aspect: z.enum(['9:16', '4:5', '1:1']).default('9:16'),
   zoom: z.enum(['off', 'emphasis', 'dynamic']).default('off'),
   tighten: z.enum(['off', 'pauses', 'all']).default('off'),
+  // What a cutaway (a shot with no usable face: B-roll, a screen) shows:
+  // fit = whole picture over a blurred copy, fill = its middle filling the
+  // frame, hold = the previous shot's framing kept (lib/view.ts).
+  cutaway: z.enum(['fit', 'fill', 'hold']).default('fit'),
 })
 
-// posterUrl is preview-only (the fit background in the browser Player, see
-// layouts/LayoutView.tsx); renders never receive it.
-export const clipPropsSchema = z.object({ spec: clipSpecSchema, style: clipStyleSchema, posterUrl: z.string().optional() })
+// posterUrl and shotsUrl are preview-only (the fit background in the browser
+// Player, see layouts/LayoutView.tsx); renders never receive them.
+export const clipPropsSchema = z.object({
+  spec: clipSpecSchema, style: clipStyleSchema, posterUrl: z.string().optional(), shotsUrl: z.string().optional(),
+})
 
 export type Layout = z.infer<typeof layoutSchema>
 export type Word = z.infer<typeof wordSchema>
@@ -81,4 +92,5 @@ export type TrackPoint = z.infer<typeof trackPointSchema>
 export type Shot = z.infer<typeof shotSchema>
 export type ClipSpec = z.infer<typeof clipSpecSchema>
 export type ClipStyle = z.infer<typeof clipStyleSchema>
+export type Cutaway = ClipStyle['cutaway']
 export type ClipProps = z.infer<typeof clipPropsSchema>
