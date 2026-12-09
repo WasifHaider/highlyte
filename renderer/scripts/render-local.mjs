@@ -45,6 +45,8 @@ const heartbeat = setInterval(() => report(), 1000)
 heartbeat.unref()
 
 function fail(e) {
+  // Chrome closing its tabs after the last frame can reject late; the clip is already written.
+  if (status.state === 'done') process.exit(0)
   const message = String(e?.stack || e?.message || e).slice(0, 4000)
   console.error(message)
   report({ state: 'error', message })
