@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 data/clips/*
+data/renders/
 !data/clips/.gitkeep
 data/cache/*
 !data/cache/.gitkeep
@@ -14,6 +15,7 @@ data/models/
 
 renderer/node_modules/
 renderer/out/
+renderer/.bundle/
 renderer/public/fixture.mp4
 
 # SSH keys

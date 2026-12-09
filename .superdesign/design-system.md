@@ -1,4 +1,4 @@
-# Highlyte design system (phase 6 redesign)
+# Highlyte design system (phase 6 redesign, logo palette)
 
 ## Product
 Highlyte turns a long video (YouTube link or upload: podcasts, streams,
@@ -42,7 +42,7 @@ Jobs to be done:
 - Dark by default (the clips are the colour); a sun/moon toggle in the top
   bar switches to light and is remembered (`utils/theme.js`, localStorage
   `highlyte-theme`, applied before first paint in `index.html`).
-- One accent, purple, for primary actions, selected chips, the active tab,
+- One accent, the logo teal, for primary actions, selected chips, the active tab,
   focus rings, the trim selection. Everything else is neutral.
 - Choices are grouped pill chips, not dropdowns, when there are few options
   (content type, campaign, clip length, layout, caption presets).
@@ -50,25 +50,36 @@ Jobs to be done:
 - Plain language labels, sentence case, no emoji.
 
 ## Colour tokens (`frontend/src/style.css`)
-Every component uses tokens; no hard-coded light colours.
+Every component uses tokens; no hard-coded light colours. The palette comes
+from the logo (`frontend/public/logo-mark.svg`, `favicon.svg`): deep teal
+**#004741** and cream **#F0EDE4**. Light uses the teal itself as the accent.
+Dark uses lighter tints of the same hue (H 175 deg), because #004741 is too
+dark to read on a dark surface; its neutrals are teal-tinted near-blacks and
+the ink is the logo cream.
 
 | token | dark (default) | light |
 |---|---|---|
-| `--bg` | #0E0D13 | #FFFFFF |
-| `--bg-subtle` | #17151F | #F6F5FA |
-| `--surface` | #1A1823 | #FFFFFF |
-| `--surface-raised` (menus, pills, popovers) | #221F2D | #FFFFFF |
-| `--surface-2` | #262233 | #F1EFF8 |
-| `--input-bg` | #14121B | #FFFFFF |
-| `--border` / `--border-strong` | #2E2A3B / #433D55 | #E5E2EE / #C9C4D8 |
-| `--ink` / `--ink-soft` / `--ink-faint` | #F2F0F7 / #B6B0C6 / #7F7990 | #16131F / #5D5870 / #9A95AB |
-| `--accent` / `--accent-hover` | #8B5CF6 / #7C3AED | #7C3AED / #6D28D9 |
-| `--accent-soft` | rgba(139,92,246,.16) | rgba(124,58,237,.10) |
-| `--accent-text` (accent on surfaces) | #C4B5FD | #6D28D9 |
-| `--on-accent` | #FFFFFF | #FFFFFF |
-| `--danger`, `--warning`, `--success` (+ `-soft`) | #F87171, #FBBF24, #34D399 | #B42318, #B54708, #067647 |
-| `--veil` (busy overlay) | rgba(14,13,19,.55) | rgba(255,255,255,.55) |
-| `--shadow-pop` | 0 12px 40px rgba(0,0,0,.45) | 0 12px 40px rgba(22,19,31,.14) |
+| `--bg` | #081110 | #FAF8F3 |
+| `--bg-subtle` | #0D1918 | #F3F0E8 |
+| `--surface` | #101E1D | #FFFFFF |
+| `--surface-raised` (menus, pills, popovers) | #162726 | #FFFFFF |
+| `--surface-2` | #1A2D2B | #ECE8DD |
+| `--input-bg` | #0B1514 | #FFFFFF |
+| `--border` / `--border-strong` | #213634 / #30504D | #E1DDD0 / #C5BFAE |
+| `--ink` / `--ink-soft` / `--ink-faint` | #F0EDE4 / #B9BFB8 / #7F8D89 | #0F1F1D / #4A5B58 / #76837F |
+| `--accent` / `--accent-hover` | #157971 / #0F6B64 | #004741 / #00332E |
+| `--accent-soft` | rgba(45,185,170,.16) | rgba(0,71,65,.09) |
+| `--accent-text` (accent on surfaces) | #75D7CB | #004741 |
+| `--on-accent` | #FFFFFF | #F0EDE4 |
+| `--logo` (the mark, via CSS mask `.brand-mark`) | #F0EDE4 | #004741 |
+| `--danger`, `--warning`, `--success` | #F87171, #FBBF24, #66BB6A | #B42318, #B54708, #2F7D32 |
+| `--veil` (busy overlay) | rgba(8,17,16,.55) | rgba(250,248,243,.55) |
+| `--shadow-pop` | 0 12px 40px rgba(0,0,0,.5) | 0 12px 40px rgba(15,31,29,.14) |
+
+Contrast (WCAG): light: ink on bg 16.0, ink-soft 6.8, accent-text 10.0,
+on-accent on accent 9.1. Dark: ink on bg 16.3, ink-soft on surface 9.2,
+accent-text on raised surface 9.1, white on accent 5.2, accent against the
+surface 3.3 (UI component minimum 3).
 
 ## Typography
 - 'Public Sans' (400/500/600); logo wordmark 'Sora' 600.

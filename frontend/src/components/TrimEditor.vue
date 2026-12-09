@@ -303,7 +303,7 @@ watch(saved, () => { if (loopEdge.value) setLoop(loopEdge.value) })
 }
 .tbtn:hover:not(:disabled) { border-color: var(--accent); }
 .tbtn:disabled { opacity: .4; cursor: default; }
-.tbtn.loop.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tbtn.loop.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .warnings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .warnings li { padding: 6px 8px; border-radius: 6px; background: rgba(245, 158, 11, .12); color: var(--ink); }
 .warnings li.error { background: rgba(180, 35, 24, .12); color: var(--danger); }

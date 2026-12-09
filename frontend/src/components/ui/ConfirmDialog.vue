@@ -81,7 +81,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .title { margin: 0; font-size: 16px; font-weight: 600; }
 .body { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
-.confirm-btn { background: var(--accent); color: #fff; }
+.confirm-btn { background: var(--accent); color: var(--on-accent); }
 .confirm-btn.danger { background: var(--danger); }
 .confirm-btn.danger:hover:not(:disabled) { background: #912018; }
 </style>

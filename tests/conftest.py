@@ -18,6 +18,10 @@ for _key in [
 # The ranker's retry pass waits before trying failed windows again; tests
 # don't wait.
 os.environ["HIGHLYTE_RANKER_RETRY_WAIT_S"] = "0"
+# Rendering is "off" (no service) unless a test builds one: Lambda is not
+# configured above, and an unset mode would otherwise mean a local renderer.
+os.environ["HIGHLYTE_RENDER_MODE"] = "lambda"
+os.environ["HIGHLYTE_RENDER_PREPARE"] = "0"
 
 import pytest
 

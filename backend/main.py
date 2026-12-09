@@ -38,6 +38,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE_DIR = os.path.join(BASE_DIR, "data", "cache")
 CLIPS_DIR = os.path.join(BASE_DIR, "data", "clips")
 MODELS_DIR = os.path.join(BASE_DIR, "data", "models")
+RENDERS_DIR = os.path.join(BASE_DIR, "data", "renders")
 os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(CLIPS_DIR, exist_ok=True)
 
@@ -64,6 +65,15 @@ app.add_middleware(
 @app.on_event("startup")
 def _start_cache_sweeper() -> None:
     cache.start_sweeper(CACHE_DIR)
+
+
+@app.on_event("startup")
+def _warm_local_renderer() -> None:
+    """Build the Remotion bundle and fetch Chrome in the background, so the
+    first local export doesn't wait for them."""
+    prepare = getattr(getattr(RENDER_SERVICE, "renderer", None), "prepare", None)
+    if prepare is not None and os.environ.get("HIGHLYTE_RENDER_PREPARE", "1") != "0":
+        prepare()
 
 
 app.middleware("http")(accounts.session_middleware)
@@ -488,8 +498,36 @@ def _build_props(clip_id: str, style: dict[str, Any]) -> tuple[dict[str, Any], f
     return {"spec": spec, "style": style}, spec["end"] - spec["start"]
 
 
-RENDER_SERVICE = render.build_service(_build_props, storage.upload_fileobj)
-if RENDER_SERVICE is not None:
+def _build_props_local(clip_id: str, style: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    """Remotion input props for a render on this machine: the clip's own file
+    in data/clips when it is still there, else its R2 copy (fetched by the
+    render script)."""
+    record = _find_clip(clip_id)
+    if record is None or not record.get("spec"):
+        raise RuntimeError("clip has no spec")
+    spec = copy.deepcopy(record["spec"])
+    path = _local_clip_path(record)
+    if path is not None:
+        spec["source"]["url"] = render.LOCAL_SOURCE_PREFIX + path
+    elif record.get("storageKey") and storage.is_enabled():
+        spec["source"]["url"] = storage.clip_url(record["storageKey"])
+    else:
+        raise RuntimeError("the clip's video file is gone. Re-run the video.")
+    return {"spec": spec, "style": style}, spec["end"] - spec["start"]
+
+
+def _local_clip_path(record: dict[str, Any]) -> str | None:
+    name = os.path.basename((record.get("downloadUrl") or "").split("?")[0])
+    if not name:
+        return None
+    path = os.path.join(CLIPS_DIR, _job_id_of_clip(record["id"]), name)
+    return path if os.path.isfile(path) else None
+
+
+RENDER_MODE = render.render_mode()
+RENDER_SERVICE = render.build_service(_build_props, storage.upload_fileobj,
+                                      build_props_local=_build_props_local, renders_dir=RENDERS_DIR)
+if RENDER_SERVICE is not None and RENDER_MODE == "lambda":
     for _problem in render.check_versions(RENDERER_PACKAGE_JSON, os.environ.get("REMOTION_FUNCTION_NAME")):
         print(f"[render] VERSION MISMATCH: {_problem}")
 
@@ -724,6 +762,7 @@ def health() -> dict[str, Any]:
         "supabase": db.is_enabled(),
         "auth": db.is_enabled(),
         "rendering": RENDER_SERVICE is not None,
+        "renderMode": RENDER_MODE if RENDER_SERVICE is not None else None,
         "uploads": storage.is_enabled(),
     }
 
@@ -1739,7 +1778,10 @@ def start_render(
         raise HTTPException(409, "This clip is being replaced. Wait for it to finish.")
     if RENDER_SERVICE is None:
         raise HTTPException(503, "Rendering not configured")
-    if not record.get("storageKey"):
+    if RENDER_MODE == "local":
+        if _local_clip_path(record) is None and not (record.get("storageKey") and storage.is_enabled()):
+            raise HTTPException(409, "This clip's video file is gone. Re-run the video.")
+    elif not record.get("storageKey"):
         raise HTTPException(409, "This clip's source isn't in R2, which Lambda rendering needs.")
     if save_style:
         _save_style(record, style)
@@ -1763,6 +1805,13 @@ def _get_render(render_id: str, member: Member) -> render.Render:
     return RENDER_SERVICE.refresh(render_id)
 
 
+def _open_render(r: render.Render):
+    """The finished export's bytes: a local file or its R2 object."""
+    if r.storage_key.startswith(render.LOCAL_KEY_PREFIX):
+        return open(render.local_output_path(RENDERS_DIR, r.storage_key), "rb")
+    return storage.open_object(r.storage_key)
+
+
 def render_zip_name(r: render.Render) -> str:
     """highlyte-<clip>.mp4 for 9:16, highlyte-<clip>-4x5.mp4 and so on for
     other shapes, so one clip's shapes don't overwrite each other."""
@@ -1783,7 +1832,7 @@ def renders_zip(ids: str = Query(...), member: Member = Depends(current_member))
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
         srt_written: set[str] = set()
         for r in renders:
-            with zf.open(render_zip_name(r), "w") as dest, contextlib.closing(storage.open_object(r.storage_key)) as src:
+            with zf.open(render_zip_name(r), "w") as dest, contextlib.closing(_open_render(r)) as src:
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
                     dest.write(chunk)
             if r.clip_id in srt_written:
@@ -1816,6 +1865,11 @@ def get_render_file(render_id: str, member: Member = Depends(current_member)):
     r = _get_render(render_id, member)
     if r.status != "done" or not r.storage_key:
         raise HTTPException(409, "render not finished")
+    if r.storage_key.startswith(render.LOCAL_KEY_PREFIX):
+        path = render.local_output_path(RENDERS_DIR, r.storage_key)
+        if not os.path.isfile(path):
+            raise HTTPException(410, "This export's file is gone. Export it again.")
+        return FileResponse(path, media_type="video/mp4", filename=render_zip_name(r))
     url = storage.clip_url(r.storage_key)
     if url is None:
         raise HTTPException(503, "R2 not configured")

@@ -237,5 +237,5 @@ async function reset() {
 }
 .lvl { padding: 0 6px; border-radius: 999px; }
 .lvl-1 { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
-.lvl-2 { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 700; }
+.lvl-2 { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; }
 </style>

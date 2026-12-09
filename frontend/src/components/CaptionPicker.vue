@@ -75,7 +75,7 @@ onMounted(() => {
 .cp-chip:disabled { opacity: .55; cursor: not-allowed; }
 .cp-sample {
   height: 44px; border-radius: 9px; display: flex; align-items: center; justify-content: center; overflow: hidden;
-  background: radial-gradient(120% 120% at 30% 20%, #3a3350 0%, #17141f 60%, #0d0b12 100%);
+  background: radial-gradient(120% 120% at 30% 20%, #26403d 0%, #0f1b1a 60%, #070e0d 100%);
 }
 .cp-wrap { display: inline-block; max-width: 100%; }
 .cp-name { font-size: 11.5px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

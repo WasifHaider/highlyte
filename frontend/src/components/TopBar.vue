@@ -3,7 +3,7 @@
     <div class="topbar-inner">
       <div class="brand-group">
         <router-link to="/" class="brand" aria-label="Highlyte home">
-          <img src="/logo-mark.svg" alt="" class="brand-mark" width="28" height="28" />
+          <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-label">Highlyte</span>
         </router-link>
         <nav class="tabs">

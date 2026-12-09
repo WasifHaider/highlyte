@@ -134,8 +134,29 @@ Each highlight becomes a 9:16 short: the crop follows faces (or the
 current speaker, or shows both people split-screen, or fits the whole
 frame on a blurred background), with animated word-by-word captions and
 an optional hook title. The clip page previews every change live in the
-browser; the final mp4 is rendered on AWS Lambda with
-[Remotion](https://www.remotion.dev) only when you export.
+browser; the final mp4 is rendered with
+[Remotion](https://www.remotion.dev) only when you export, either on this
+machine (default) or on AWS Lambda.
+
+### Rendering on this machine (no AWS)
+
+`HIGHLYTE_RENDER_MODE=local` (or leaving the Lambda settings unset) renders
+exports with `@remotion/renderer` and headless Chrome on your own CPU:
+
+1. `cd renderer && npm install` (needs Node 18+ and ffmpeg on PATH).
+2. `npm run render:test` renders the 8 s fixture and prints how long it
+   took. The first run bundles the composition and downloads Chrome
+   (about 150 MB, once); the second run shows the real speed.
+3. Start the backend as usual. It warms the bundle and Chrome in the
+   background (`HIGHLYTE_RENDER_PREPARE=0` turns that off).
+
+Finished exports are kept in `data/renders/` and served from there (the same
+download and zip buttons). Set `HIGHLYTE_RENDER_UPLOAD=1` to also copy them
+to R2. Clip cutting, face analysis and yt-dlp always ran locally; only the
+export used AWS. Tuning: `RENDER_MAX_ACTIVE` (exports at once, default 1),
+`HIGHLYTE_RENDER_CONCURRENCY` (Chrome tabs per export, default: automatic),
+`HIGHLYTE_NODE` (path to node). Set `HIGHLYTE_RENDER_MODE=lambda` to use
+Lambda (below).
 
 Layouts follow the camera: face analysis detects cuts (a jump in a tiny
 grayscale thumbnail between samples) and tracks faces per shot. Split
