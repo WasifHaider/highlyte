@@ -295,3 +295,75 @@ def test_expired_cookies_warning_is_called_out(capsys):
         "[youtube] The provided YouTube account cookies are no longer valid."
     )
     assert "YTDLP_COOKIES" in capsys.readouterr().out
+
+
+TRUNCATED = ("ERROR: \r[download] Got error: 4610851 bytes read, 5553558 more expected. "
+             "Giving up after 2 retries")
+
+
+class FlakyYDL(FakeYDL):
+    """Fails the first `failures` downloads with TRUNCATED, then succeeds."""
+
+    failures = 0
+
+    def download(self, urls):
+        if FlakyYDL.failures > 0:
+            FlakyYDL.failures -= 1
+            FakeYDL.calls.append((self.opts.get("proxy"), "download"))
+            raise DownloadError(TRUNCATED)
+        super().download(urls)
+
+
+def test_download_options_retry_and_resume(monkeypatch, ydl, tmp_path):
+    monkeypatch.delenv("YTDLP_PROXIES", raising=False)
+    ingest.ingest("https://youtu.be/abc", str(tmp_path))
+    opts = ydl.downloads[0]
+    assert opts["retries"] >= 10
+    assert opts["fragment_retries"] >= 10
+    assert opts["file_access_retries"] >= 3
+    assert opts["continuedl"] is True
+    assert opts["socket_timeout"] >= 20
+    sleeps = opts["retry_sleep_functions"]
+    assert [sleeps["http"](n) for n in range(5)] == [1, 2, 4, 8, 10]
+    assert sleeps["fragment"](0) == 1
+    ff = opts["external_downloader_args"]["ffmpeg_i"]
+    assert "-reconnect" in ff and "-reconnect_delay_max" in ff
+
+
+def test_truncated_download_is_transient():
+    assert ingest._classify(DownloadError(TRUNCATED)) == "transient"
+    assert ingest._classify(DownloadError("ERROR: IncompleteRead(10 bytes read, 5 more expected)")) == "transient"
+    assert ingest._classify(DownloadError(GONE)) is None
+
+
+def test_clip_video_download_retries_a_truncated_response(monkeypatch, ydl, tmp_path):
+    monkeypatch.delenv("YTDLP_PROXIES", raising=False)
+    monkeypatch.setattr(ingest.yt_dlp, "YoutubeDL", FlakyYDL)
+    monkeypatch.setattr(ingest.cut, "cut_clip", lambda src, s, e, out: out)
+    waits = []
+    monkeypatch.setattr(ingest, "_sleep", waits.append)
+    FlakyYDL.failures = 2
+    ingest.SectionSource("https://youtu.be/abc", str(tmp_path), "abc")(3.0, 33.0, str(tmp_path / "c.mp4"))
+    assert [c[1] for c in ydl.calls] == ["download", "download", "download"]
+    assert waits == [4.0, 8.0]
+    assert (tmp_path / "abc.video.mp4").exists()
+
+
+def test_clip_video_download_gives_up_after_repeated_drops(monkeypatch, ydl, tmp_path):
+    monkeypatch.delenv("YTDLP_PROXIES", raising=False)
+    monkeypatch.setattr(ingest.yt_dlp, "YoutubeDL", FlakyYDL)
+    monkeypatch.setattr(ingest.cut, "cut_clip", lambda src, s, e, out: out)
+    FlakyYDL.failures = 99
+    with pytest.raises(DownloadError):
+        ingest.SectionSource("https://youtu.be/abc", str(tmp_path), "abc")(3.0, 33.0, str(tmp_path / "c.mp4"))
+    assert len(ydl.calls) == ingest.TRANSIENT_ATTEMPTS
+
+
+def test_section_download_retries_a_truncated_response(monkeypatch, ydl, tmp_path):
+    monkeypatch.delenv("YTDLP_PROXIES", raising=False)
+    monkeypatch.setattr(ingest.yt_dlp, "YoutubeDL", FlakyYDL)
+    monkeypatch.setattr(ingest.cut, "cut_clip", lambda src, s, e, out: out)
+    FlakyYDL.failures = 1
+    ingest.SectionSource("https://twitch.tv/videos/1", str(tmp_path), "v1", per_section=True)(3.0, 33.0, str(tmp_path / "c.mp4"))
+    assert len(ydl.calls) == 2
+    assert ydl.downloads[0]["download_ranges"] is not None

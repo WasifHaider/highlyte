@@ -45,15 +45,50 @@ _OFFLINE_ERRORS = (
 )
 
 # Errors that might pass on a retry but say nothing about the route itself.
-_TRANSIENT_ERRORS = ("ffmpeg exited", "connection closed abruptly", "ssl_error_syscall")
+_TRANSIENT_ERRORS = (
+    "ffmpeg exited",
+    "connection closed abruptly",
+    "ssl_error_syscall",
+    # A response that ended early: "[download] Got error: 4610851 bytes
+    # read, 5553558 more expected. Giving up after N retries"
+    "more expected",
+    "incompleteread",
+    "giving up after",
+    "content too short",
+    "bytes read",
+    "remote end closed",
+    "connection aborted",
+    "eof occurred",
+)
 
-# A dead proxy should fail in seconds, not after yt-dlp's default retries.
+# Download resilience. retries used to be 2 so a dead proxy failed fast, but
+# with a direct connection (no proxy) that made yt-dlp give up on a dropped
+# YouTube chunk after two tries. Dead HTTP proxies are caught by _probe
+# before yt-dlp is called, so the higher counts cost little there.
 # remote_components lets yt-dlp fetch YouTube's challenge solver script when
 # it is not bundled; without it formats go missing and requests multiply.
+DOWNLOAD_RETRIES = 10
+FRAGMENT_RETRIES = 10
+FILE_ACCESS_RETRIES = 5
+# Seconds between retries: 1, 2, 4, 8, then 10.
+_BACKOFF = lambda n: min(2 ** n, 10)  # noqa: E731
+
 _ROUTE_OPTS = {
-    "socket_timeout": 20,
-    "retries": 2,
-    "extractor_retries": 1,
+    "socket_timeout": 30,
+    "retries": DOWNLOAD_RETRIES,
+    "fragment_retries": FRAGMENT_RETRIES,
+    "file_access_retries": FILE_ACCESS_RETRIES,
+    "extractor_retries": 3,
+    "retry_sleep_functions": {"http": _BACKOFF, "fragment": _BACKOFF, "file_access": _BACKOFF},
+    # Resume a partial .part file instead of starting over.
+    "continuedl": True,
+    # Section downloads (Twitch/Kick VODs, time windows) go through ffmpeg,
+    # which ignores yt-dlp's retries: let ffmpeg reconnect a dropped HTTP
+    # stream itself. These are input options, placed before -i.
+    "external_downloader_args": {"ffmpeg_i": [
+        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
+        "-reconnect_delay_max", "10",
+    ]},
     "remote_components": ["ejs:github"],
 }
 
@@ -80,8 +115,11 @@ WAIT_POLL_S = 15.0
 _PROBE_TTL_S = 30.0
 _PROBE_TIMEOUT_S = 8.0
 
-# Pause before retrying a transient failure (ffmpeg or a CDN dropping a fragment) once.
+# Pause before retrying a transient failure (ffmpeg or a CDN dropping a
+# connection), doubled each time: 4 s, 8 s, 16 s.
 TRANSIENT_RETRY_S = 4.0
+# Attempts per route for a transient failure, the first one included.
+TRANSIENT_ATTEMPTS = 4
 
 WAITING_NOTE = "waiting for a download route to come back…"
 
@@ -229,6 +267,7 @@ def _with_routes(action: "callable", on_progress: "callable | None" = None):
     routes = download_routes()
     direct = routes == [None]
     deadline = time.monotonic() + _env_float("YTDLP_WAIT_S", DEFAULT_WAIT_S)
+    last_transient: DownloadError | None = None
     while True:
         for route in BOARD.order(routes):
             label = _label(route)
@@ -236,7 +275,7 @@ def _with_routes(action: "callable", on_progress: "callable | None" = None):
                 print(f"[ingest] route {label} is not answering, skipping it")
                 BOARD.penalize(route, "offline")  # _probe only fails real proxies
                 continue
-            for attempt in range(2):
+            for attempt in range(TRANSIENT_ATTEMPTS):
                 try:
                     with _DOWNLOAD_SLOTS:
                         result = action(route)
@@ -246,17 +285,25 @@ def _with_routes(action: "callable", on_progress: "callable | None" = None):
                     kind = _classify(e)
                     if kind is None:
                         raise
-                    print(f"[ingest] route {label} failed ({kind}): {e}")
+                    print(f"[ingest] route {label} failed ({kind}, attempt {attempt + 1}): {e}")
+                    if kind == "transient":
+                        last_transient = e
                     if kind == "rate" and attempt == 0:
                         _sleep(RATE_BACKOFF_S + random.uniform(0, 15))
                         continue
-                    if kind == "transient" and attempt == 0:
-                        _sleep(TRANSIENT_RETRY_S)  # e.g. a Kick CDN hiccup: one more go on the same route
+                    if kind == "transient" and attempt < TRANSIENT_ATTEMPTS - 1:
+                        # e.g. a CDN dropping the connection: try again on the
+                        # same route; yt-dlp resumes the .part file.
+                        _sleep(TRANSIENT_RETRY_S * 2 ** attempt)
                         continue
                     if not direct:  # a direct connection has nothing to rotate to
                         BOARD.penalize(route, kind)
                     break
         kinds = BOARD.kinds(routes)
+        if direct and last_transient is not None:
+            # The site was reachable; the download kept dropping. Report
+            # yt-dlp's own error rather than "couldn't reach the video site".
+            raise last_transient
         if direct:
             raise NoDownloadRoute(
                 "The video site blocked the download from this server, and no download "
