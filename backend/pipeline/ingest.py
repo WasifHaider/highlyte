@@ -389,6 +389,52 @@ def _base_opts(route: str | None) -> dict:
     return base
 
 
+# Kick changed how it serves VOD details in 2026; yt-dlp releases before
+# 2026.10.21 ask the old address and get "HTTP Error 404" for every Kick VOD.
+KICK_MIN_YTDLP = "2026.10.21"
+
+
+def _explain_kick_404(e: Exception) -> str | None:
+    text = str(e)
+    low = text.lower()
+    if "[kick" not in low or "404" not in low:
+        return None
+    version = getattr(getattr(yt_dlp, "version", None), "__version__", "") or "unknown"
+    if version != "unknown" and version >= KICK_MIN_YTDLP:
+        return None  # a current yt-dlp: the VOD really is gone, private or deleted
+    return (
+        f"{text.rstrip()} -- Kick changed how it serves VODs, and this server's yt-dlp "
+        f"({version}) is too old to read them. Update it with "
+        f"pip install -U \"yt-dlp[default,curl-cffi]\" (needs {KICK_MIN_YTDLP} or newer), "
+        "then restart the backend."
+    )
+
+
+class _ExplainedYDL:
+    """Delegates to YoutubeDL, rewriting the old-yt-dlp Kick 404 on failure."""
+
+    def __init__(self, ydl) -> None:
+        self._ydl = ydl
+
+    def __getattr__(self, name):
+        return getattr(self._ydl, name)
+
+    def _call(self, name, *args, **kwargs):
+        try:
+            return getattr(self._ydl, name)(*args, **kwargs)
+        except DownloadError as e:
+            explained = _explain_kick_404(e)
+            if explained is None:
+                raise
+            raise DownloadError(explained) from e
+
+    def extract_info(self, *args, **kwargs):
+        return self._call("extract_info", *args, **kwargs)
+
+    def download(self, *args, **kwargs):
+        return self._call("download", *args, **kwargs)
+
+
 @contextmanager
 def _ydl(opts: dict):
     """yt_dlp.YoutubeDL with the burner account's cookies, if set. yt-dlp
@@ -404,7 +450,12 @@ def _ydl(opts: dict):
         opts = {**opts, "cookiefile": copy_path}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            yield ydl
+            yield _ExplainedYDL(ydl)
+    except DownloadError as e:
+        explained = _explain_kick_404(e)
+        if explained is None:
+            raise
+        raise DownloadError(explained) from e
     finally:
         if copy_path:
             try:

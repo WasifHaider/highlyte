@@ -367,3 +367,29 @@ def test_section_download_retries_a_truncated_response(monkeypatch, ydl, tmp_pat
     ingest.SectionSource("https://twitch.tv/videos/1", str(tmp_path), "v1", per_section=True)(3.0, 33.0, str(tmp_path / "c.mp4"))
     assert len(ydl.calls) == 2
     assert ydl.downloads[0]["download_ranges"] is not None
+
+
+KICK_404 = ("ERROR: [kick:vod] 01a27086-ef48-7355-96f3-d1512b676fef: Unable to download JSON metadata: "
+            "HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)")
+
+
+def test_old_yt_dlp_kick_404_says_to_update(monkeypatch):
+    monkeypatch.setattr(ingest.yt_dlp, "version", type("v", (), {"__version__": "2026.08.19"}))
+    msg = ingest._explain_kick_404(DownloadError(KICK_404))
+    assert msg is not None and "too old" in msg and "2026.08.19" in msg and "pip install -U" in msg
+
+
+def test_current_yt_dlp_kick_404_is_left_alone(monkeypatch):
+    monkeypatch.setattr(ingest.yt_dlp, "version", type("v", (), {"__version__": "2026.12.12"}))
+    assert ingest._explain_kick_404(DownloadError(KICK_404)) is None
+    monkeypatch.setattr(ingest.yt_dlp, "version", type("v", (), {"__version__": "2026.08.19"}))
+    assert ingest._explain_kick_404(DownloadError(GONE)) is None
+    assert ingest._explain_kick_404(DownloadError("ERROR: [youtube] x: HTTP Error 404: Not Found")) is None
+
+
+def test_kick_404_from_an_old_yt_dlp_is_explained_through_the_pipeline(monkeypatch, ydl, tmp_path):
+    monkeypatch.delenv("YTDLP_PROXIES", raising=False)
+    monkeypatch.setattr(ingest.yt_dlp, "version", type("v", (), {"__version__": "2026.08.19"}))
+    ydl.outcomes = {None: KICK_404}
+    with pytest.raises(DownloadError, match="too old"):
+        ingest.probe("https://kick.com/_/videos/01a27086-ef48-7355-96f3-d1512b676fef")
