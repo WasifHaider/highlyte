@@ -23,6 +23,7 @@ have a 10-concurrent-Lambda limit, and each render uses about 5.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -57,6 +58,21 @@ LOCAL_STALE_S = 90
 LOCAL_STUCK_AFTER_S = 2 * 60 * 60
 LOCAL_KEY_PREFIX = "local/"
 LOCAL_SOURCE_PREFIX = "local:"
+# Ranking videos: the Remotion composition, and Render.style["kind"].
+RANKING_KIND = "ranking"
+RANKING_COMPOSITION = "Ranking"
+RANKING_HASH_PREFIX = "rk"
+
+
+def ranking_hash(props: dict[str, Any]) -> str:
+    """Fingerprint of a ranking video's props, without the entries' source
+    URLs (presigned links change on every call): the same settings, moments,
+    trims, captions and styles reuse one render."""
+    clean = json.loads(json.dumps(props))
+    for e in clean.get("entries") or []:
+        ((e.get("spec") or {}).get("source") or {}).pop("url", None)
+    payload = json.dumps(clean, sort_keys=True, separators=(",", ":"))
+    return RANKING_HASH_PREFIX + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:14]
 RENDERER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "renderer")
 
 
@@ -77,8 +93,14 @@ class Render:
     attempts: int = 0
     retry_at: float = 0.0
 
+    @property
+    def is_ranking(self) -> bool:
+        """A whole ranking video (style holds its settings, clip_id is any
+        of its job's clips) rather than one clip."""
+        return (self.style or {}).get("kind") == RANKING_KIND
+
     def to_api(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "clipId": self.clip_id,
             "status": self.status,
@@ -86,6 +108,9 @@ class Render:
             "error": self.error,
             "downloadUrl": f"/api/renders/{self.id}/file" if self.status == "done" else None,
         }
+        if self.is_ranking:
+            out["kind"] = RANKING_KIND
+        return out
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -166,7 +191,9 @@ class RenderService:
         now: Callable[[], float] = time.time,
         stuck_after_s: float = STUCK_AFTER_S,
         key_for: Callable[[str], str] = storage.render_key,
+        build_ranking_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
     ) -> None:
+        self.build_ranking_props = build_ranking_props
         self.stuck_after_s = stuck_after_s
         self.key_for = key_for
         self.renderer = renderer
@@ -187,6 +214,22 @@ class RenderService:
                 return existing
             r = Render(
                 id=uuid.uuid4().hex[:12], clip_id=clip_id, style=style.model_dump(),
+                style_hash=hash_value, created_at=self.now(),
+            )
+            self.store.put(r)
+            self._pump()
+            return r
+
+    def request_ranking(self, anchor_clip_id: str, settings: dict[str, Any], hash_value: str) -> Render:
+        """A whole ranking video. The settings (title, order, labels, shape...)
+        are kept as the render's style; hash_value is ranking_hash of the
+        props they make now, checked again when the render starts."""
+        with self._lock:
+            existing = self.store.find(anchor_clip_id, hash_value)
+            if existing is not None:
+                return existing
+            r = Render(
+                id=uuid.uuid4().hex[:12], clip_id=anchor_clip_id, style={**settings, "kind": RANKING_KIND},
                 style_hash=hash_value, created_at=self.now(),
             )
             self.store.put(r)
@@ -215,6 +258,8 @@ class RenderService:
 
     def _start(self, r: Render) -> bool:
         try:
+            if r.is_ranking:
+                return self._start_ranking(r)
             props, duration_s = self.build_props(r.clip_id, r.style)
             style = ClipStyle(**r.style)
             if r.style_hash != style_hash(style):
@@ -239,6 +284,23 @@ class RenderService:
             r.status, r.error = "error", msg[:500]
             self.store.put(r)
             return False
+        r.status = "rendering"
+        r.lambda_render_id, r.lambda_bucket = lambda_id, bucket
+        r.started_at = self.now()
+        self.store.put(r)
+        return True
+
+    def _start_ranking(self, r: Render) -> bool:
+        if self.build_ranking_props is None:
+            raise RuntimeError("ranking videos can't be rendered here")
+        settings = {k: v for k, v in r.style.items() if k != "kind"}
+        props, duration_s = self.build_ranking_props(r.clip_id, settings)
+        if ranking_hash(props) != r.style_hash:
+            # A moment was trimmed, replaced or restyled while this waited.
+            r.status, r.error = "error", "The ranking changed after this export was requested. Export again."
+            self.store.put(r)
+            return False
+        lambda_id, bucket = self.renderer.start(props, duration_s, composition=RANKING_COMPOSITION)
         r.status = "rendering"
         r.lambda_render_id, r.lambda_bucket = lambda_id, bucket
         r.started_at = self.now()
@@ -287,7 +349,8 @@ class RenderService:
         try:
             body = self.renderer.fetch_output(r.lambda_bucket, p["outKey"])
             with contextlib.closing(body):
-                self.upload_output(body, key, f"highlyte-{r.clip_id}.mp4")
+                name = f"highlyte-ranking-{r.clip_id.rsplit('-', 1)[0]}.mp4" if r.is_ranking else f"highlyte-{r.clip_id}.mp4"
+                self.upload_output(body, key, name)
         except Exception as e:  # noqa: BLE001
             # Leave the render "rendering" (with its updated progress) so the
             # next poll retries the copy instead of surfacing a 500.
@@ -320,12 +383,12 @@ class LambdaRenderer:
         )
         self.s3 = self.session.client("s3")
 
-    def start(self, input_props: dict[str, Any], duration_s: float) -> tuple[str, str]:
+    def start(self, input_props: dict[str, Any], duration_s: float, composition: str = "Clip") -> tuple[str, str]:
         from remotion_lambda import Privacy, RenderMediaParams
 
         frames = max(1, round(duration_s * FPS))
         params = RenderMediaParams(
-            composition="Clip",
+            composition=composition,
             input_props=input_props,
             codec="h264",
             crf=20,
@@ -408,7 +471,7 @@ class LocalRenderer:
         except OSError as e:
             print(f"[render] could not start the renderer warm-up: {e}")
 
-    def start(self, input_props: dict[str, Any], duration_s: float) -> tuple[str, str]:
+    def start(self, input_props: dict[str, Any], duration_s: float, composition: str = "Clip") -> tuple[str, str]:
         problem = self.problem()
         if problem:
             raise RuntimeError(problem)
@@ -416,12 +479,17 @@ class LocalRenderer:
         folder = os.path.join(self.work_dir, render_id)
         os.makedirs(folder, exist_ok=True)
         props = json.loads(json.dumps(input_props))
-        url = props["spec"]["source"]["url"]
         args = ["--props", os.path.join(folder, "props.json"), "--out", os.path.join(folder, "out.mp4"),
                 "--progress", os.path.join(folder, "progress.json")]
-        if url.startswith(LOCAL_SOURCE_PREFIX):
-            args += ["--source", url[len(LOCAL_SOURCE_PREFIX):]]
-            props["spec"]["source"]["url"] = "pending"
+        if composition != "Clip":
+            # Several clips (a ranking video): the script serves each entry's
+            # "local:" file itself, or downloads its link.
+            args += ["--composition", composition]
+        else:
+            url = props["spec"]["source"]["url"]
+            if url.startswith(LOCAL_SOURCE_PREFIX):
+                args += ["--source", url[len(LOCAL_SOURCE_PREFIX):]]
+                props["spec"]["source"]["url"] = "pending"
         if self.concurrency:
             args += ["--concurrency", str(self.concurrency)]
         with open(os.path.join(folder, "props.json"), "w", encoding="utf-8") as f:
@@ -521,6 +589,8 @@ def build_service(
     *,
     build_props_local: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
     renders_dir: str | None = None,
+    build_ranking_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
+    build_ranking_props_local: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
 ) -> RenderService | None:
     """The render service for the current mode. Lambda: None unless both Lambda
     and R2 are configured — renders need R2 for their source segment and their
@@ -541,11 +611,13 @@ def build_service(
 
             def key_for(render_id: str) -> str:
                 return f"{LOCAL_KEY_PREFIX}{render_id}.mp4"
-        return RenderService(renderer, RenderStore(), build_props_local, store, stuck_after_s=LOCAL_STUCK_AFTER_S, key_for=key_for)
+        return RenderService(renderer, RenderStore(), build_props_local, store, stuck_after_s=LOCAL_STUCK_AFTER_S, key_for=key_for,
+                             build_ranking_props=build_ranking_props_local)
     cfg = lambda_config()
     if render_mode() == "local" or cfg is None or not storage.is_enabled():
         return None
-    return RenderService(LambdaRenderer(**cfg), RenderStore(), build_props, upload_output)
+    return RenderService(LambdaRenderer(**cfg), RenderStore(), build_props, upload_output,
+                         build_ranking_props=build_ranking_props)
 
 
 def check_versions(package_json_path: str, function_name: str | None) -> list[str]:

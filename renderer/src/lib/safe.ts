@@ -13,6 +13,9 @@ export const SAFE_BY_ASPECT: Record<AspectId, Insets> = {
   '9:16': { top: 250, bottom: 480, left: 60, right: 140 },
   '4:5': { top: 80, bottom: 120, left: 60, right: 60 },
   '1:1': { top: 60, bottom: 90, left: 60, right: 60 },
+  // Wide videos (ranking videos for YouTube): the player's own controls
+  // cover the bottom edge.
+  '16:9': { top: 60, bottom: 110, left: 120, right: 120 },
 }
 
 // The 9:16 insets, for code that has no style at hand.

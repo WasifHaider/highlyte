@@ -94,6 +94,30 @@ export const clipPropsSchema = z.object({
   spec: clipSpecSchema, style: clipStyleSchema, posterUrl: z.string().optional(), shotsUrl: z.string().optional(),
 })
 
+// A ranking video ("Top 5 Oops Moments", RankingComposition.tsx): the
+// entries in countdown order (#N first), each a clip's spec and style as it
+// plays inside the video. Mirrors backend main.py _build_ranking_props_with.
+export const rankingAspectSchema = z.enum(['9:16', '16:9'])
+export const rankingEntrySchema = z.object({
+  rank: z.number().int().min(1).max(20),
+  label: z.string().max(80).default(''),
+  spec: clipSpecSchema,
+  // The clip's style; inside a 16:9 ranking video its aspect is 16:9.
+  style: clipStyleSchema.extend({ aspect: z.enum(['9:16', '4:5', '1:1', '16:9']).default('9:16') }),
+  posterUrl: z.string().optional(),
+  shotsUrl: z.string().optional(),
+})
+export const rankingPropsSchema = z.object({
+  title: z.string().max(100).default(''),
+  aspect: rankingAspectSchema.default('9:16'),
+  showIntro: z.boolean().default(true),
+  showOutro: z.boolean().default(false),
+  outroText: z.string().max(100).default(''),
+  showLabels: z.boolean().default(true),
+  accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#FFD400'),
+  entries: z.array(rankingEntrySchema).min(1).max(10),
+})
+
 export type Layout = z.infer<typeof layoutSchema>
 export type Word = z.infer<typeof wordSchema>
 export type TrackPoint = z.infer<typeof trackPointSchema>
@@ -102,3 +126,5 @@ export type ClipSpec = z.infer<typeof clipSpecSchema>
 export type ClipStyle = z.infer<typeof clipStyleSchema>
 export type Cutaway = ClipStyle['cutaway']
 export type ClipProps = z.infer<typeof clipPropsSchema>
+export type RankingEntry = z.infer<typeof rankingEntrySchema>
+export type RankingProps = z.infer<typeof rankingPropsSchema>

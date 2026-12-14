@@ -2,8 +2,11 @@
   <div class="page">
     <section class="hero">
       <p class="eyebrow">New project</p>
-      <h1 class="hero-title">Turn a long video into vertical clips</h1>
-      <p class="hero-sub">
+      <h1 class="hero-title">{{ mode === 'ranking' ? 'Turn a video into a Top N countdown' : 'Turn a long video into vertical clips' }}</h1>
+      <p class="hero-sub" v-if="mode === 'ranking'">
+        Paste a YouTube, Twitch or Kick link, or upload a video. Highlyte finds the best moments for a theme, like the oops moments in a MrBeast video, and ranks them into one countdown video.
+      </p>
+      <p class="hero-sub" v-else>
         Paste a YouTube, Twitch or Kick link, or upload a video. Highlyte finds the best moments and cuts them into captioned 9:16 clips.
       </p>
 
@@ -14,6 +17,13 @@
         @dragleave="dragging = false"
         @drop.prevent="onDrop"
       >
+        <div class="mode-row">
+          <div class="segmented mode-switch" role="group" aria-label="What to make">
+            <button v-for="opt in MODES" :key="opt.value" type="button" :aria-pressed="mode === opt.value"
+              :title="opt.hint" @click="mode = opt.value">{{ opt.label }}</button>
+          </div>
+          <span class="faint mode-hint">{{ MODES.find(o => o.value === mode).hint }}</span>
+        </div>
         <div class="link-field">
           <input
             v-model="url"
@@ -67,7 +77,34 @@
             <BusyLabel :busy="submitting" idle="Generate" busy-text="Starting…" />
           </button>
         </div>
-        <div class="hero-options">
+        <div v-if="mode === 'ranking'" class="hero-options">
+          <div class="option-group">
+            <span class="option-label" id="opt-theme">Rank the</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-theme">
+              <button v-for="opt in RANKING_THEMES" :key="opt.value" type="button" class="pill"
+                :aria-pressed="rankingTheme === opt.value" :title="opt.hint" @click="rankingTheme = opt.value">{{ opt.label }}</button>
+            </div>
+            <input v-if="rankingTheme === 'custom'" v-model="rankingPrompt" class="input" maxlength="200"
+              placeholder="Describe the moments, e.g. times someone gets soaked" aria-label="Moments to rank" />
+            <span class="option-hint faint">{{ RANKING_THEMES.find(o => o.value === rankingTheme).hint }}. Found from screams, laughter, reactions and what is said.</span>
+          </div>
+          <div class="option-group">
+            <span class="option-label" id="opt-count">How many</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-count">
+              <button v-for="n in RANKING_COUNTS" :key="n" type="button" class="pill tabular"
+                :aria-pressed="rankingCount === n" @click="rankingCount = n">Top {{ n }}</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <span class="option-label" id="opt-shape">Shape</span>
+            <div class="pill-group" role="group" aria-labelledby="opt-shape">
+              <button v-for="opt in RANKING_SHAPES" :key="opt.value" type="button" class="pill"
+                :aria-pressed="rankingAspect === opt.value" :title="opt.hint" @click="rankingAspect = opt.value">{{ opt.label }}</button>
+            </div>
+            <span class="option-hint faint">{{ RANKING_SHAPES.find(o => o.value === rankingAspect).hint }}. You can change it before exporting.</span>
+          </div>
+        </div>
+        <div v-else class="hero-options">
           <div class="option-group">
             <span class="option-label" id="opt-type">What is it?</span>
             <div class="pill-group" role="group" aria-labelledby="opt-type">
@@ -155,6 +192,8 @@ const {
   url, language, contentType, clipLength, campaign, options, submitting, error: generateError,
   LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, CAMPAIGN_OPTIONS, onGenerate,
   rangeStart, rangeEnd, source, isVod, probe, maxS, needsRange, sourceProblem, canGenerate,
+  mode, rankingCount, rankingTheme, rankingPrompt, rankingAspect, rankingProblem,
+  MODES, RANKING_THEMES, RANKING_COUNTS, RANKING_SHAPES,
 } = useGenerate()
 
 
@@ -182,6 +221,10 @@ const uploadStats = computed(() => {
 async function startUpload(file) {
   if (!file || upload.active) return
   generateError.value = null
+  if (rankingProblem.value) {
+    generateError.value = rankingProblem.value
+    return
+  }
   const jobId = await upload.upload(file, language.value, options())
   if (jobId) router.push({ name: 'job', params: { id: jobId } })
 }
@@ -215,6 +258,8 @@ function onDrop(e) {
   padding: 16px; display: flex; flex-direction: column; gap: 14px;
 }
 .hero-input { width: 100%; }
+.mode-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mode-hint { font-size: 12.5px; }
 .link-field { position: relative; }
 .link-field .hero-input { padding-right: 132px; }
 .link-badge { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }

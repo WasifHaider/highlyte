@@ -57,7 +57,8 @@
           </Transition>
           <SelectionReport v-if="jobStore.isDone" :report="jobStore.job?.selectionReport" />
 
-          <ClipList v-if="jobStore.isDone" />
+          <RankingEditor v-if="jobStore.isDone && isRanking" />
+          <ClipList v-else-if="jobStore.isDone" />
         </div>
 
         <ClipEditPanel v-if="jobStore.isDone" />
@@ -65,9 +66,9 @@
     </div>
 
     <Transition name="export-slide">
-      <ExportBar v-if="jobStore.isDone && !jobStore.editingClipId" />
+      <ExportBar v-if="jobStore.isDone && !isRanking && !jobStore.editingClipId" />
     </Transition>
-    <ExportQueue :open="jobStore.isDone && jobStore.queueOpen && !jobStore.editingClipId" @close="jobStore.queueOpen = false" />
+    <ExportQueue :open="jobStore.isDone && !isRanking && jobStore.queueOpen && !jobStore.editingClipId" @close="jobStore.queueOpen = false" />
   </div>
 </template>
 
@@ -83,6 +84,7 @@ import ExportQueue from '../components/ExportQueue.vue'
 import SkeletonCard from '../components/ui/SkeletonCard.vue'
 import BusyLabel from '../components/ui/BusyLabel.vue'
 import SelectionReport from '../components/SelectionReport.vue'
+import RankingEditor from '../components/RankingEditor.vue'
 
 const props = defineProps({ id: { type: String, required: true } })
 const jobStore = useJobStore()
@@ -97,8 +99,11 @@ const STATUS_NOTES = {
   selection_failed: 'Clip selection needs a retry',
 }
 
+const isRanking = computed(() => jobStore.job?.mode === 'ranking')
+
 const statusNote = computed(() => {
   const status = jobStore.job?.status
+  if (status === 'done' && isRanking.value) return 'Processed · ' + jobStore.clips.length + ' moments ranked'
   if (status === 'done') return `Processed · ${jobStore.clips.length} highlights found`
   return STATUS_NOTES[status] || ''
 })
@@ -126,6 +131,7 @@ function startForId(id) {
   jobStore.previewClipId = null
   jobStore.captionDrafts = {}
   jobStore.resetCampaignDraft()
+  jobStore.resetRanking()
   jobStore.queueOpen = false
   jobStore.clearSaveTracking()
   jobStore.startPolling()

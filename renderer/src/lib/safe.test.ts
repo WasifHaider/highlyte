@@ -10,7 +10,8 @@ describe('safe area', () => {
 
   it('uses the 9:16 insets for a style with no aspect', () => {
     expect(safeFor(undefined)).toBe(SAFE)
-    expect(safeFor('16:9')).toBe(SAFE)
+    expect(safeFor('2:1')).toBe(SAFE)
+    expect(safeFor('16:9')).toBe(SAFE_BY_ASPECT['16:9'])
     expect(safeFor('1:1')).toBe(SAFE_BY_ASPECT['1:1'])
   })
 

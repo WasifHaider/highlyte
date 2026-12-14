@@ -45,8 +45,8 @@
           :aria-label="edge === 'start' ? 'Clip start' : 'Clip end'"
           :aria-valuetext="`${draft[edge].toFixed(2)} s`"
           @pointerdown="onPointerDown($event, edge)"
-          @keydown.left.prevent="applyMove(nudge(cur, edge, $event.shiftKey ? -NUDGE_S : -FRAME_S))"
-          @keydown.right.prevent="applyMove(nudge(cur, edge, $event.shiftKey ? NUDGE_S : FRAME_S))"
+          @keydown.left.prevent="applyMove(nudge(cur, edge, $event.shiftKey ? -NUDGE_S : -FRAME_S, limits))"
+          @keydown.right.prevent="applyMove(nudge(cur, edge, $event.shiftKey ? NUDGE_S : FRAME_S, limits))"
         ></button>
       </div>
       <div class="edge-words faint">
@@ -152,9 +152,9 @@ const lengthBad = computed(() => warnings.value.some(w => w.edge === 'length'))
 const moves = computed(() => {
   const s = cur.value
   const m = (edge) => ({
-    sb: sentence(s, edge, -1), sf: sentence(s, edge, 1),
-    hb: nudge(s, edge, -NUDGE_S), hf: nudge(s, edge, NUDGE_S),
-    fb: nudge(s, edge, -FRAME_S), ff: nudge(s, edge, FRAME_S),
+    sb: sentence(s, edge, -1, props.limits), sf: sentence(s, edge, 1, props.limits),
+    hb: nudge(s, edge, -NUDGE_S, props.limits), hf: nudge(s, edge, NUDGE_S, props.limits),
+    fb: nudge(s, edge, -FRAME_S, props.limits), ff: nudge(s, edge, FRAME_S, props.limits),
   })
   return { start: m('start'), end: m('end') }
 })
@@ -219,7 +219,7 @@ function onPointerMove(e) {
   if (!drag.value) return
   const { edge } = drag.value
   const t = snapToWord(words.value, edge, timeAt(e.clientX), e.altKey)
-  pending = clampBounds(props.clip.spec, edge, { ...dragBounds.value, [edge]: t })
+  pending = clampBounds(props.clip.spec, edge, { ...dragBounds.value, [edge]: t }, props.limits)
   if (raf == null) raf = requestAnimationFrame(flush)
 }
 function flush() {

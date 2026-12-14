@@ -22,10 +22,10 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import accounts, captions, db, projects, render, srt, storage
 from .accounts import Member, current_member
-from .pipeline import cache, clipprep, cut, groq_context, groq_llm, ingest, scoring, selection, sources, transcript, uploads
+from .pipeline import cache, clipprep, cut, groq_context, groq_llm, ingest, ranking, scoring, selection, sources, transcript, uploads
 from .pipeline.segments import Segment
 from .pipeline.segments import from_dict as segment_from_dict
-from .spec import BrandKit, ClipStyle, Word, default_style, window_duration
+from .spec import BrandKit, CaptionPreset, ClipStyle, Word, default_style, window_duration
 from . import campaigns
 from .campaigns import CampaignId, CampaignState
 from . import validation
@@ -109,6 +109,40 @@ def _length_limits(preset: str | None, campaign: str | None = None) -> dict[str,
     return campaigns.limit_lengths({"min": r.min_s, "max": r.max_s, "low": r.low, "high": r.high}, campaign)
 
 
+# --- ranking videos ("Top 5 Oops Moments", pipeline/ranking.py) ------------------
+RankingTheme = Literal["oops", "funniest", "craziest", "satisfying", "custom"]
+RankingAspect = Literal["9:16", "16:9"]
+JobMode = Literal["clips", "ranking"]
+# A ranking entry is a short moment: the trim limits for its clips (the trim
+# editor reads hardMin / hardMax; clip jobs keep MIN_CLIP_S / MAX_CLIP_S).
+RANKING_MIN_CLIP_S = 3.0
+RANKING_MAX_CLIP_S = 30.0
+RANKING_LENGTHS = {"min": RANKING_MIN_CLIP_S, "max": RANKING_MAX_CLIP_S, "low": ranking.MIN_MOMENT_S,
+                   "high": ranking.MAX_MOMENT_S, "hardMin": RANKING_MIN_CLIP_S, "hardMax": RANKING_MAX_CLIP_S}
+RANKING_DEFAULT_OUTRO = "Which one was your #1?"
+RANKING_ACCENT = "#FFD400"
+
+
+class RankingOptions(BaseModel):
+    """What the New project form asks for a ranking video."""
+    count: int = Field(ranking.DEFAULT_COUNT, ge=ranking.MIN_COUNT, le=ranking.MAX_COUNT)
+    theme: RankingTheme = "oops"
+    # The custom theme's own words ("times someone gets soaked"), or extra
+    # guidance for a preset theme.
+    prompt: str | None = Field(None, max_length=200)
+    title: str | None = Field(None, max_length=80)
+    aspect: RankingAspect = "9:16"
+
+
+def _initial_ranking(opts: RankingOptions | None) -> dict[str, Any]:
+    o = opts or RankingOptions()
+    title = (o.title or "").strip()
+    return {"count": o.count, "theme": o.theme, "prompt": (o.prompt or "").strip() or None,
+            "title": title or None, "titleAuto": not title, "aspect": o.aspect,
+            "showIntro": True, "showOutro": False, "outroText": RANKING_DEFAULT_OUTRO, "showLabels": True,
+            "captionPreset": "own", "order": [], "labels": {}, "report": None}
+
+
 class GenerateRequest(BaseModel):
     url: str
     language: Literal["hinglish", "english"] = "hinglish"
@@ -118,6 +152,9 @@ class GenerateRequest(BaseModel):
     # Seconds into the video to process (Twitch / Kick VODs run for hours).
     rangeStart: float | None = Field(None, ge=0, le=7 * 86400)
     rangeEnd: float | None = Field(None, gt=0, le=7 * 86400)
+    # "ranking" makes a Top N countdown video instead of separate clips.
+    mode: JobMode = "clips"
+    ranking: RankingOptions | None = None
 
     @field_validator("url")
     @classmethod
@@ -167,6 +204,12 @@ class Job:
     # who started (or retried) it. In memory only; a job rebuilt after a
     # restart uses the default style.
     brand_kit: BrandKit | None = field(default=None, repr=False)
+    # "clips" (separate clips) or "ranking" (a Top N countdown video).
+    mode: str = "clips"
+    # A ranking job's settings and edits (_initial_ranking): theme, title,
+    # the countdown order (clip ids, #N first), labels, intro/outro, shape.
+    # Persisted in selection_state.options, so no migration is needed.
+    ranking: dict[str, Any] = field(default_factory=dict)
     _last_persist: float = field(default=0.0, repr=False)
 
 
@@ -237,6 +280,9 @@ def _state_row(job: Job) -> dict[str, Any] | None:
         state["options"]["campaign"] = job.campaign
     if job.source:
         state["options"]["source"] = job.source
+    if job.mode == "ranking":
+        state["options"]["mode"] = "ranking"
+        state["options"]["ranking"] = job.ranking
     return state
 
 
@@ -318,7 +364,34 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         source=_source_of(row),
         selection_state=row.get("selection_state"),
         created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        mode=_mode_of(row),
+        ranking=_ranking_of(row),
     )
+
+
+def _options_of(row: dict[str, Any]) -> dict[str, Any]:
+    return (row.get("selection_state") or {}).get("options") or {}
+
+
+def _mode_of(row: dict[str, Any]) -> str:
+    return "ranking" if _options_of(row).get("mode") == "ranking" else "clips"
+
+
+def _ranking_of(row: dict[str, Any]) -> dict[str, Any]:
+    raw = _options_of(row).get("ranking")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _job_mode(job_id: str) -> str:
+    job = JOBS.get(job_id)
+    if job is not None:
+        return job.mode
+    row = db.get_job(job_id)
+    return _mode_of(row) if row is not None else "clips"
+
+
+def _job_length_limits(mode: str, clip_length: str | None, campaign: str | None) -> dict[str, float]:
+    return dict(RANKING_LENGTHS) if mode == "ranking" else _length_limits(clip_length, campaign)
 
 
 def _start_thread(target, *args, groq_key: str | None = None, groq_backup_key: str | None = None) -> None:
@@ -524,9 +597,63 @@ def _local_clip_path(record: dict[str, Any]) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def _ranking_entry_style(style: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """A clip's saved style as it plays inside the ranking video: the video's
+    shape, no hook title (the rank card and label take its place), and the
+    video's caption preset when one is chosen for every entry."""
+    out = {**style, "showHook": False}
+    aspect = settings.get("aspect") or "9:16"
+    out["aspect"] = aspect
+    if aspect == "16:9":
+        # A wide frame shows the whole picture; captions sit low.
+        out["layout"], out["captionPosition"] = "fit", "lower"
+    preset = settings.get("captionPreset")
+    if preset and preset != "own":
+        out["captionPreset"] = preset
+    return out
+
+
+def _build_ranking_props_with(build_one, anchor_clip_id: str, settings: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    """Remotion input props for the "Ranking" composition: every entry's spec
+    (its source resolved by build_one, as for a single clip's render) and
+    style, in countdown order (#N first)."""
+    order = list(settings.get("order") or [])
+    if not order:
+        raise RuntimeError("the ranking has no entries")
+    labels = settings.get("labels") or {}
+    entries = []
+    for i, clip_id in enumerate(order):
+        record = _find_clip(clip_id)
+        if record is None or not record.get("spec"):
+            raise RuntimeError(f"entry #{len(order) - i} is gone. Refresh and export again.")
+        one, _ = build_one(clip_id, record.get("style") or {})
+        label = labels.get(clip_id)
+        entries.append({"rank": len(order) - i, "label": (record.get("hookTitle") or "") if label is None else label,
+                        "spec": one["spec"], "style": _ranking_entry_style(one["style"], settings)})
+    props = {
+        "title": settings.get("title") or "", "aspect": settings.get("aspect") or "9:16",
+        "showIntro": bool(settings.get("showIntro", True)), "showOutro": bool(settings.get("showOutro", False)),
+        "outroText": settings.get("outroText") or "", "showLabels": bool(settings.get("showLabels", True)),
+        "accent": settings.get("accent") or RANKING_ACCENT, "entries": entries,
+    }
+    length = ranking.total_seconds([e["spec"]["end"] - e["spec"]["start"] for e in entries],
+                                   props["showIntro"], props["showOutro"])
+    return props, length
+
+
+def _build_ranking_props(anchor_clip_id: str, settings: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    return _build_ranking_props_with(_build_props, anchor_clip_id, settings)
+
+
+def _build_ranking_props_local(anchor_clip_id: str, settings: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    return _build_ranking_props_with(_build_props_local, anchor_clip_id, settings)
+
+
 RENDER_MODE = render.render_mode()
 RENDER_SERVICE = render.build_service(_build_props, storage.upload_fileobj,
-                                      build_props_local=_build_props_local, renders_dir=RENDERS_DIR)
+                                      build_props_local=_build_props_local, renders_dir=RENDERS_DIR,
+                                      build_ranking_props=_build_ranking_props,
+                                      build_ranking_props_local=_build_ranking_props_local)
 if RENDER_SERVICE is not None and RENDER_MODE == "lambda":
     for _problem in render.check_versions(RENDERER_PACKAGE_JSON, os.environ.get("REMOTION_FUNCTION_NAME")):
         print(f"[render] VERSION MISMATCH: {_problem}")
@@ -600,9 +727,12 @@ def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], l
     if job.selection_state is None:
         job.selection_state = selection.ranker.new_store()
     try:
-        opts = _selection_options(job, segs)
-        result = selection.select(segs, loudness, options=opts, store=job.selection_state,
-                                  pause_on_daily=not partial)
+        if job.mode == "ranking":
+            result = _rank_moments(job, segs, loudness)
+        else:
+            opts = _selection_options(job, segs)
+            result = selection.select(segs, loudness, options=opts, store=job.selection_state,
+                                      pause_on_daily=not partial)
     except selection.SelectionPaused as e:
         job.status = "selection_failed"
         job.error = str(e)
@@ -651,9 +781,40 @@ def _select_and_prepare(job: Job, meta: ingest.VideoMeta, segs: list[Segment], l
         # the clips already prepared.
         db.insert_clips([_clip_row(job.id, i, record)])
 
+    if job.mode == "ranking":
+        _init_ranking_order(job)
     job.status = "done"
     job.progress = {}
     _persist_job(job)
+
+
+def _rank_moments(job: Job, segs: list[Segment], loudness: list[float]) -> selection.Selection:
+    """A ranking job's moments (pipeline/ranking.py), in countdown order, as
+    a Selection the clip preparation below can use as it is."""
+    r = dict(job.ranking or _initial_ranking(None))
+    theme = ranking.theme_for(r.get("theme") or "oops", r.get("prompt"))
+    meta = job.video_meta or {}
+    count = int(r.get("count") or ranking.DEFAULT_COUNT)
+    if r.get("titleAuto", True) or not r.get("title"):
+        r["title"], r["titleAuto"] = ranking.default_title(theme, count, meta.get("channel")), True
+    job.progress = {"stage": "analyzing", "percent": None, "note": "finding the best moments…"}
+    _persist_job(job)
+    result = ranking.rank(segs, loudness, theme=theme, count=count, title=r["title"], source=meta.get("title"))
+    if not result.clips:
+        raise selection.SelectionFailed(result.note or "No stand-out moments were found in this video.")
+    if len(result.clips) < count and r.get("titleAuto"):
+        r["title"] = ranking.default_title(theme, len(result.clips), meta.get("channel"))
+    r["report"] = result.report
+    job.ranking = r
+    # selection_report is clip selection's (the job page's "why not" list).
+    return selection.Selection(clips=result.clips, note=result.note, alternates=result.alternates, report=None)
+
+
+def _init_ranking_order(job: Job) -> None:
+    """The countdown as picked: clips were prepared #N first, so in order."""
+    r = job.ranking
+    r["order"] = [c["id"] for c in job.clips]
+    r["labels"] = {c["id"]: (c.get("hookTitle") or "") for c in job.clips}
 
 
 def _run_selection_retry(job: Job, stored: dict[str, Any], partial: bool = False) -> None:
@@ -778,7 +939,8 @@ def generate(req: GenerateRequest, member: Member = Depends(current_member)) -> 
     job = Job(id=job_id, url=source.url, source=_source_info(source.url, window), team_id=member.team_id, created_by=member.user_id,
               language_requested=req.language, brand_kit=member.brand_kit,
               content_type=req.contentType, clip_length=req.clipLength,
-              campaign=CampaignState(preset=req.campaign).model_dump())
+              campaign=CampaignState(preset=req.campaign).model_dump(),
+              mode=req.mode, ranking=_initial_ranking(req.ranking) if req.mode == "ranking" else {})
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -808,6 +970,8 @@ class CompleteUploadBody(BaseModel):
     contentType: ContentType = "auto"
     clipLength: ClipLength = "standard"
     campaign: CampaignId = "none"
+    mode: JobMode = "clips"
+    ranking: RankingOptions | None = None
 
 
 def _require_r2() -> None:
@@ -851,7 +1015,8 @@ def complete_upload(upload_id: str, body: CompleteUploadBody,
     job = Job(id=job_id, url=f"{uploads.PREFIX}{upload_id}", team_id=member.team_id,
               created_by=member.user_id, language_requested=body.language, brand_kit=member.brand_kit,
               content_type=body.contentType, clip_length=body.clipLength,
-              campaign=CampaignState(preset=body.campaign).model_dump())
+              campaign=CampaignState(preset=body.campaign).model_dump(),
+              mode=body.mode, ranking=_initial_ranking(body.ranking) if body.mode == "ranking" else {})
     JOBS[job_id] = job
     _start_thread(_run_pipeline, job, groq_key=member.groq_key, groq_backup_key=member.groq_backup_key)
     return {"job_id": job_id}
@@ -954,12 +1119,14 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
             "selectionReport": job.selection_report,
             "contentType": job.content_type,
             "clipLength": job.clip_length,
-            "lengthLimits": _length_limits(job.clip_length, (job.campaign or {}).get("preset")),
+            "lengthLimits": _job_length_limits(job.mode, job.clip_length, (job.campaign or {}).get("preset")),
             "campaign": job.campaign or CampaignState().model_dump(),
             "source": job.source or _source_info(job.url),
             "clips": _with_vod_times(clips_out, job.source),
             "progress": job.progress,
             "alternatesLeft": alternates_left,
+            "mode": job.mode,
+            "ranking": ranking_view(job.mode, job.ranking, job.clips),
         }
 
     # Not in memory (e.g. the backend restarted): rebuild it from Supabase.
@@ -994,12 +1161,14 @@ def status(job_id: str, member: Member = Depends(current_member)) -> dict[str, A
         "selectionReport": row.get("selection_report"),
         "contentType": row.get("content_type") or "auto",
         "clipLength": clip_length,
-        "lengthLimits": _length_limits(clip_length, campaign["preset"]),
+        "lengthLimits": _job_length_limits(_mode_of(row), clip_length, campaign["preset"]),
         "campaign": campaign,
         "source": _source_of(row),
         "clips": _with_vod_times(clips_out, _source_of(row)),
         "progress": {},
         "alternatesLeft": alternates_left,
+        "mode": _mode_of(row),
+        "ranking": ranking_view(_mode_of(row), _ranking_of(row), clips),
     }
 
 
@@ -1149,7 +1318,7 @@ def save_campaign(job_id: str, body: CampaignState = Body(...), member: Member =
         job.campaign = body.model_dump()
         _persist_job(job)
     return {"campaign": job.campaign,
-            "lengthLimits": _length_limits(job.clip_length, body.preset)}
+            "lengthLimits": _job_length_limits(job.mode, job.clip_length, body.preset)}
 
 
 # Declared before /api/clips/{job_id}/{filename}, which would match it.
@@ -1166,7 +1335,10 @@ def get_clip_alternatives(clip_id: str, member: Member = Depends(current_member)
         items = clip_alternatives(job, record)
         undo = len(record.get("revisions") or [])
     groq_context.set_groq_keys(member.groq_key, member.groq_backup_key)
-    return {"alternatives": items, "canFindNew": groq_llm.build_chat() is not None, "undoCount": undo}
+    # A ranking moment can't be re-cut by the clip finder (Regenerate is a
+    # clip-mode action); its alternatives are the other ranked moments.
+    can_find_new = job.mode != "ranking" and groq_llm.build_chat() is not None
+    return {"alternatives": items, "canFindNew": can_find_new, "undoCount": undo}
 
 
 @app.get("/api/clips/{job_id}/{filename}")
@@ -1310,10 +1482,12 @@ def update_bounds(clip_id: str, body: BoundsBody = Body(...), member: Member = D
     if not (math.isfinite(start) and math.isfinite(end)) or not (0 <= start < end <= window + 1e-6):
         raise HTTPException(422, "That is outside the spare video.")
     length = end - start
-    if length < MIN_CLIP_S:
-        raise HTTPException(422, "Clips must be at least 8 s.")
-    if length > MAX_CLIP_S:
-        raise HTTPException(422, "Clips can be at most 60 s.")
+    lo, hi = ((RANKING_MIN_CLIP_S, RANKING_MAX_CLIP_S) if _job_mode(_job_id_of_clip(clip_id)) == "ranking"
+              else (MIN_CLIP_S, MAX_CLIP_S))
+    if length < lo:
+        raise HTTPException(422, f"Clips must be at least {lo:g} s.")
+    if length > hi:
+        raise HTTPException(422, f"Clips can be at most {hi:g} s.")
     start, end = round(start, 3), round(end, 3)
     bounds_original = record.get("boundsOriginal") or {"start": spec["start"], "end": spec["end"]}
     _apply_bounds(record, start, end, bounds_original)
@@ -1455,6 +1629,8 @@ def _start_clip_action(clip_id: str, kind: str, member: Member, choice: dict[str
             if not _usable_alternate(job.alternates[i], current, others):
                 raise HTTPException(409, "That moment overlaps another clip.")
         else:
+            if job.mode == "ranking":
+                raise HTTPException(409, "Ranking moments can't be re-found this way. Use Replace moment to pick another.")
             groq_context.set_groq_keys(member.groq_key, member.groq_backup_key)
             if groq_llm.build_chat() is None:
                 raise HTTPException(409, "Finding a new take needs a Groq key. Add yours under Settings.")
@@ -1602,10 +1778,15 @@ def _run_clip_action(job: Job, clip_id: str, kind: str, choice: dict[str, float]
             # Captured by value rather than by this index: removing by value
             # is cheap insurance against ever popping the wrong alternate.
             picked_alt = job.alternates[alt_idx]
-            new_clip = selection.alternate_to_clip(picked_alt)
-            # Alternates were saved without a hook title (only the winners
-            # got the titles call): one small call when a key is set.
-            new_clip = selection.with_titles(new_clip)
+            if job.mode == "ranking":
+                # Ranking alternates carry their own label (the hook title).
+                theme = ranking.theme_for((job.ranking or {}).get("theme") or "oops", (job.ranking or {}).get("prompt"))
+                new_clip = ranking.alternate_to_clip(picked_alt, theme)
+            else:
+                new_clip = selection.alternate_to_clip(picked_alt)
+                # Alternates were saved without a hook title (only the winners
+                # got the titles call): one small call when a key is set.
+                new_clip = selection.with_titles(new_clip)
         else:
             try:
                 new_clip = selection.regenerate(segs, stored.get("loudness") or [], current, others,
@@ -1663,6 +1844,9 @@ def _run_clip_action(job: Job, clip_id: str, kind: str, choice: dict[str, float]
         media = _media_of(old)
         if media not in in_use and media[0]:
             _delete_clip_media(job.id, media[0], media[1])
+    if job.mode == "ranking":
+        # The new moment's label replaces the old one's.
+        job.ranking.setdefault("labels", {})[clip_id] = new_record.get("hookTitle") or ""
     if picked_alt is not None:
         try:
             job.alternates.remove(picked_alt)
@@ -1748,9 +1932,15 @@ def undo_clip(clip_id: str, member: Member = Depends(current_member)) -> dict[st
         if undone_media not in {_media_of(restored)} | {_media_of(r) for r in rest} and undone_media[0]:
             _delete_clip_media(job_id, undone_media[0], undone_media[1])
         alt = rev.get("alternate")
+        changed = False
         if alt and _find_alternate(job.alternates, alt) is None:
             job.alternates.append(alt)
             job.alternates.sort(key=lambda a: float(a.get("score") or 0), reverse=True)
+            changed = True
+        if job.mode == "ranking":
+            job.ranking.setdefault("labels", {})[clip_id] = restored.get("hookTitle") or ""
+            changed = True
+        if changed:
             _persist_job(job)
     return {"clipId": clip_id, "undoCount": len(rest)}
 
@@ -1814,9 +2004,12 @@ def _open_render(r: render.Render):
 
 def render_zip_name(r: render.Render) -> str:
     """highlyte-<clip>.mp4 for 9:16, highlyte-<clip>-4x5.mp4 and so on for
-    other shapes, so one clip's shapes don't overwrite each other."""
+    other shapes, so one clip's shapes don't overwrite each other. A ranking
+    video is highlyte-<job>-top<N>.mp4."""
     aspect = (r.style or {}).get("aspect") or "9:16"
     suffix = "" if aspect == "9:16" else "-" + aspect.replace(":", "x")
+    if r.is_ranking:
+        return f"highlyte-{_job_id_of_clip(r.clip_id)}-top{len((r.style or {}).get('order') or [])}{suffix}.mp4"
     return f"highlyte-{r.clip_id}{suffix}.mp4"
 
 
@@ -1835,7 +2028,7 @@ def renders_zip(ids: str = Query(...), member: Member = Depends(current_member))
             with zf.open(render_zip_name(r), "w") as dest, contextlib.closing(_open_render(r)) as src:
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
                     dest.write(chunk)
-            if r.clip_id in srt_written:
+            if r.clip_id in srt_written or r.is_ranking:
                 continue  # one caption file per clip, whatever its shapes
             srt_written.add(r.clip_id)
             clip_record = _find_clip(r.clip_id)
@@ -1874,3 +2067,151 @@ def get_render_file(render_id: str, member: Member = Depends(current_member)):
     if url is None:
         raise HTTPException(503, "R2 not configured")
     return RedirectResponse(url)
+
+
+
+# --- ranking videos: the countdown editor and its export ----------------------
+
+def ranking_view(mode: str, settings: dict[str, Any] | None, clips: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A ranking job's settings as the job page needs them: the countdown
+    order (only clips that still exist; #N first), each entry's label and
+    length, the moments left out, and the video's total length."""
+    if mode != "ranking":
+        return None
+    r = dict(settings or {})
+    by_id = {c["id"]: c for c in clips}
+    order = [cid for cid in (r.get("order") or []) if cid in by_id]
+    if not order and not r.get("order"):
+        order = [c["id"] for c in clips]
+    labels = r.get("labels") or {}
+    entries = []
+    for i, cid in enumerate(order):
+        c = by_id[cid]
+        spec = c.get("spec") or {}
+        length = float(spec.get("end", c.get("end", 0)) or 0) - float(spec.get("start", c.get("start", 0)) or 0)
+        label = labels.get(cid)
+        entries.append({"clipId": cid, "rank": len(order) - i,
+                        "label": (c.get("hookTitle") or "") if label is None else label,
+                        "lengthS": round(max(0.0, length), 2)})
+    total = ranking.total_seconds([e["lengthS"] for e in entries], bool(r.get("showIntro", True)),
+                                  bool(r.get("showOutro", False)))
+    return {
+        "title": r.get("title") or "", "theme": r.get("theme") or "oops", "prompt": r.get("prompt"),
+        "count": r.get("count") or len(order), "aspect": r.get("aspect") or "9:16",
+        "showIntro": bool(r.get("showIntro", True)), "showOutro": bool(r.get("showOutro", False)),
+        "outroText": r.get("outroText") if r.get("outroText") is not None else RANKING_DEFAULT_OUTRO,
+        "showLabels": bool(r.get("showLabels", True)), "captionPreset": r.get("captionPreset") or "own",
+        "order": order, "removed": [c["id"] for c in clips if c["id"] not in order], "entries": entries,
+        "labels": {cid: e["label"] for cid, e in zip(order, entries)},
+        "totalS": total, "shortsWarnS": ranking.SHORTS_WARN_S, "maxTotalS": ranking.MAX_TOTAL_S,
+        "maxEntries": ranking.MAX_COUNT, "report": r.get("report"),
+        "timing": {"introS": ranking.INTRO_S, "cardS": ranking.CARD_S, "overlapS": ranking.CARD_OVERLAP_S,
+                   "outroS": ranking.OUTRO_S},
+    }
+
+
+class RankingEdit(BaseModel):
+    """Changes from the ranking editor; fields left out stay as they are."""
+    title: str | None = Field(None, max_length=80)
+    order: list[str] | None = Field(None, max_length=ranking.MAX_COUNT)
+    labels: dict[str, str] | None = None
+    aspect: RankingAspect | None = None
+    showIntro: bool | None = None
+    showOutro: bool | None = None
+    outroText: str | None = Field(None, max_length=80)
+    showLabels: bool | None = None
+    # One caption preset for every entry, or "own" for each clip's own.
+    captionPreset: CaptionPreset | Literal["own"] | None = None
+
+
+def _apply_ranking_edit(job: Job, body: RankingEdit) -> None:
+    r = job.ranking
+    ids = {c["id"] for c in job.clips}
+    if body.order is not None:
+        if not body.order:
+            raise HTTPException(422, "Keep at least one moment in the ranking.")
+        if len(set(body.order)) != len(body.order) or any(cid not in ids for cid in body.order):
+            raise HTTPException(422, "That order doesn't match this project's moments. Refresh and try again.")
+        r["order"] = list(body.order)
+    if body.labels is not None:
+        labels = dict(r.get("labels") or {})
+        for cid, text in body.labels.items():
+            if cid not in ids:
+                raise HTTPException(422, "That label is for a moment this project doesn't have.")
+            labels[cid] = " ".join(text.split())[:60]
+        r["labels"] = labels
+    if body.title is not None:
+        r["title"], r["titleAuto"] = " ".join(body.title.split())[:80], False
+    for key in ("aspect", "showIntro", "showOutro", "showLabels", "captionPreset"):
+        value = getattr(body, key)
+        if value is not None:
+            r[key] = value
+    if body.outroText is not None:
+        r["outroText"] = " ".join(body.outroText.split())[:80]
+
+
+def _ranking_job(job_id: str, member: Member) -> Job:
+    check_id(job_id, "job id")
+    _require_job(member, job_id)
+    job = _load_done_job(job_id)
+    if job.mode != "ranking":
+        raise HTTPException(409, "This project isn't a ranking video.")
+    return job
+
+
+@app.put("/api/jobs/{job_id}/ranking")
+def save_ranking(job_id: str, body: RankingEdit = Body(...), member: Member = Depends(current_member)) -> dict[str, Any]:
+    with _SELECTION_LOCK:
+        job = _ranking_job(job_id, member)
+        _apply_ranking_edit(job, body)
+        _persist_job(job)
+        return ranking_view(job.mode, job.ranking, job.clips)
+
+
+@app.post("/api/jobs/{job_id}/ranking/render")
+def render_ranking(job_id: str, body: RankingEdit | None = Body(None),
+                   member: Member = Depends(current_member)) -> dict[str, Any]:
+    """Render the whole countdown as one video (Remotion "Ranking"
+    composition), after saving any edits sent with it. Polled and downloaded
+    like any other export (/api/renders/{id})."""
+    with _SELECTION_LOCK:
+        job = _ranking_job(job_id, member)
+        if body is not None:
+            _apply_ranking_edit(job, body)
+            _persist_job(job)
+        view = ranking_view(job.mode, job.ranking, job.clips)
+        by_id = {c["id"]: c for c in job.clips}
+        order = view["order"]
+        if not order:
+            raise HTTPException(422, "Keep at least one moment in the ranking.")
+        for cid in order:
+            record = by_id[cid]
+            if record.get("pendingAction"):
+                raise HTTPException(409, "A moment is being replaced. Wait for it to finish.")
+            if not record.get("spec"):
+                raise HTTPException(409, "A moment has no video. Re-run the video.")
+        if view["totalS"] > ranking.MAX_TOTAL_S:
+            raise HTTPException(422, f"The video would be {view['totalS']:.0f} s long; the most is "
+                                     f"{ranking.MAX_TOTAL_S:.0f} s. Remove or trim a moment.")
+        if RENDER_SERVICE is None:
+            raise HTTPException(503, "Rendering not configured")
+        for cid in order:
+            record = by_id[cid]
+            if RENDER_MODE == "local":
+                if _local_clip_path(record) is None and not (record.get("storageKey") and storage.is_enabled()):
+                    raise HTTPException(409, "A moment's video file is gone. Re-run the video.")
+            elif not record.get("storageKey"):
+                raise HTTPException(409, "A moment's source isn't in R2, which Lambda rendering needs.")
+        settings = {k: view[k] for k in ("title", "aspect", "showIntro", "showOutro", "outroText", "showLabels",
+                                         "captionPreset", "order", "labels")}
+        settings["accent"] = RANKING_ACCENT
+        # Any clip row of the job anchors the render (renders.clip_id must be a clip).
+        anchor = job.clips[0]["id"]
+        build = _build_ranking_props_local if RENDER_MODE == "local" else _build_ranking_props
+        try:
+            props, _ = build(anchor, settings)
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+    out = RENDER_SERVICE.request_ranking(anchor, settings, render.ranking_hash(props)).to_api()
+    return {**out, "totalS": view["totalS"]}
+

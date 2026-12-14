@@ -13,6 +13,10 @@
 // (rebuilt when anything under src/ or package.json changes); Chrome Headless
 // Shell is downloaded by Remotion on the first run.
 //
+// A ranking video (--composition Ranking) has several clips: props.entries[i]
+// .spec.source.url is "local:<file>" or a web link, and each is served (or
+// downloaded first) the same way.
+//
 // progress.json is rewritten about once a second:
 //   {state: preparing|rendering|done|error, progress: 0..1, message, pid, updatedAt}
 import { createHash } from 'node:crypto'
@@ -133,10 +137,14 @@ async function download(url, to) {
   await pipeline(res.body, createWriteStream(to))
 }
 
-/** Serves one file with Range support (the video decoder seeks). */
-function serveFile(path) {
-  const size = statSync(path).size
+/** Serves files with Range support (the video decoder seeks): paths[i] at
+ * /s/<i>.mp4, and the first one at any other path (/source.mp4). */
+function serveFiles(paths) {
   const server = createServer((req, res) => {
+    const m = /^\/s\/(\d+)\.mp4/.exec(req.url || '')
+    const path = paths[m ? Number(m[1]) : 0]
+    if (!path) { res.writeHead(404); res.end(); return }
+    const size = statSync(path).size
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '')
     let start = 0
     let end = size - 1
@@ -156,6 +164,17 @@ function serveFile(path) {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ server, port: server.address().port })))
 }
 
+const serveFile = (path) => serveFiles([path])
+
+/** A local file for a clip source: "local:<file>", or a link downloaded to the path "to". */
+async function localSource(url, to, what) {
+  if (typeof url === 'string' && url.startsWith('local:')) return resolve(url.slice('local:'.length))
+  if (!/^https?:/.test(url || '')) throw new Error(what + ' has no source file or link')
+  report({ message: 'downloading ' + what })
+  await download(url, to)
+  return to
+}
+
 async function main() {
   if (args.prepare) {
     await ensureChrome()
@@ -170,6 +189,26 @@ async function main() {
 
   await ensureChrome()
   const serveUrl = await ensureBundle()
+  const compositionId = typeof args.composition === 'string' ? args.composition : 'Clip'
+
+  if (compositionId !== 'Clip') {
+    const entries = props.entries || []
+    const paths = []
+    for (let i = 0; i < entries.length; i++) {
+      const p = await localSource(entries[i].spec?.source?.url, join(workDir, 'source-' + i + '.mp4'), 'entry #' + entries[i].rank)
+      if (!existsSync(p)) throw new Error('clip file not found: ' + p)
+      paths.push(p)
+    }
+    const { server, port } = await serveFiles(paths)
+    entries.forEach((e, i) => { e.spec.source.url = 'http://127.0.0.1:' + port + '/s/' + i + '.mp4' })
+    try {
+      await renderComposition(serveUrl, compositionId, props)
+    } finally {
+      server.close()
+    }
+    report({ state: 'done', progress: 1, message: 'done' })
+    return
+  }
 
   // The clip: a local file (--source) or a link to download, then served locally.
   let sourcePath = typeof args.source === 'string' ? resolve(args.source) : null
@@ -185,29 +224,33 @@ async function main() {
   props.spec.source.url = `http://127.0.0.1:${port}/source.mp4`
 
   try {
-    const { renderMedia, selectComposition } = await import('@remotion/renderer')
-    report({ message: 'preparing the composition' })
-    const composition = await selectComposition({ serveUrl, id: 'Clip', inputProps: props })
-    report({ state: 'rendering', message: 'rendering', progress: 0 })
-    let last = 0
-    await renderMedia({
-      composition,
-      serveUrl,
-      codec: 'h264',
-      crf: 20,
-      imageFormat: 'jpeg',
-      outputLocation: resolve(args.out),
-      inputProps: props,
-      overwrite: true,
-      ...(args.concurrency ? { concurrency: Number(args.concurrency) } : {}),
-      onProgress: ({ progress }) => {
-        if (progress - last >= 0.005 || progress >= 1) { last = progress; report({ progress }) }
-      },
-    })
+    await renderComposition(serveUrl, 'Clip', props)
   } finally {
     server.close()
   }
   report({ state: 'done', progress: 1, message: 'done' })
+}
+
+async function renderComposition(serveUrl, id, props) {
+  const { renderMedia, selectComposition } = await import('@remotion/renderer')
+  report({ message: 'preparing the composition' })
+  const composition = await selectComposition({ serveUrl, id, inputProps: props })
+  report({ state: 'rendering', message: 'rendering', progress: 0 })
+  let last = 0
+  await renderMedia({
+    composition,
+    serveUrl,
+    codec: 'h264',
+    crf: 20,
+    imageFormat: 'jpeg',
+    outputLocation: resolve(args.out),
+    inputProps: props,
+    overwrite: true,
+    ...(args.concurrency ? { concurrency: Number(args.concurrency) } : {}),
+    onProgress: ({ progress }) => {
+      if (progress - last >= 0.005 || progress >= 1) { last = progress; report({ progress }) }
+    },
+  })
 }
 
 main().then(() => { clearInterval(heartbeat); process.exit(0) }, fail)

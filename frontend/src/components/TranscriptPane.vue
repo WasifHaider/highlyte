@@ -86,7 +86,7 @@ function onWord(w) {
   const spec = props.clip.spec
   const edge = w.start < start.value ? 'start' : 'end'
   const t = snapToWord(words.value, edge, edge === 'start' ? w.start : w.end)
-  jobStore.updateBounds(props.clip.id, clampBounds(spec, edge, { start: spec.start, end: spec.end, [edge]: t }))
+  jobStore.updateBounds(props.clip.id, clampBounds(spec, edge, { start: spec.start, end: spec.end, [edge]: t }, jobStore.job?.lengthLimits))
 }
 
 // Keep the playing word in view.

@@ -18,25 +18,31 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
 
 export const canTrim = (spec: ClipSpec) => fileDuration(spec) !== null
 
-function check(spec: ClipSpec, b: Bounds): Move {
+// The hard length limits: MIN/MAX_CLIP_S, or a project's own (a ranking
+// video's short moments allow hardMin 3 s, hardMax 30 s; backend main.py).
+export type Hard = { hardMin?: number; hardMax?: number } | null | undefined
+const hardMin = (h?: Hard) => h?.hardMin ?? MIN_CLIP_S
+const hardMax = (h?: Hard) => h?.hardMax ?? MAX_CLIP_S
+
+function check(spec: ClipSpec, b: Bounds, hard?: Hard): Move {
   const file = fileDuration(spec) as number
   if (b.start < 0 || b.end > file + 1e-6) return { ok: false, reason: EDGE }
-  if (b.end - b.start < MIN_CLIP_S - 1e-6) return { ok: false, reason: 'Clips must be at least 8 s.' }
-  if (b.end - b.start > MAX_CLIP_S + 1e-6) return { ok: false, reason: 'Clips can be at most 60 s.' }
+  if (b.end - b.start < hardMin(hard) - 1e-6) return { ok: false, reason: `Clips must be at least ${hardMin(hard)} s.` }
+  if (b.end - b.start > hardMax(hard) + 1e-6) return { ok: false, reason: `Clips can be at most ${hardMax(hard)} s.` }
   return { ok: true, bounds: { start: r3(b.start), end: r3(b.end) } }
 }
 
-export function nudge(spec: ClipSpec, edge: 'start' | 'end', deltaS: number): Move {
+export function nudge(spec: ClipSpec, edge: 'start' | 'end', deltaS: number, hard?: Hard): Move {
   if (!canTrim(spec)) return { ok: false, reason: 'Re-run the video to trim this clip.' }
   const file = fileDuration(spec) as number
   const b = { start: spec.start, end: spec.end }
   if (edge === 'start') b.start = Math.min(Math.max(0, r3(b.start + deltaS)), b.end)
   else b.end = Math.max(Math.min(file, r3(b.end + deltaS)), b.start)
   if (b.start === spec.start && b.end === spec.end) return { ok: false, reason: EDGE }
-  return check(spec, b)
+  return check(spec, b, hard)
 }
 
-export function sentence(spec: ClipSpec, edge: 'start' | 'end', dir: -1 | 1): Move {
+export function sentence(spec: ClipSpec, edge: 'start' | 'end', dir: -1 | 1, hard?: Hard): Move {
   if (!canTrim(spec)) return { ok: false, reason: 'Re-run the video to trim this clip.' }
   const words = spec.words
   const file = fileDuration(spec) as number
@@ -49,7 +55,7 @@ export function sentence(spec: ClipSpec, edge: 'start' | 'end', dir: -1 | 1): Mo
     const w = words[pickI]
     let t = w.start - LEAD_S
     if (pickI > 0) t = Math.max(t, words[pickI - 1].end + PREV_GUARD_S)
-    return check(spec, { start: Math.min(Math.max(t, 0), w.start), end: spec.end })
+    return check(spec, { start: Math.min(Math.max(t, 0), w.start), end: spec.end }, hard)
   }
   const ends = words.map((w, i) => i).filter(i => ENDS.test(words[i].text))
   let current = -1
@@ -59,7 +65,7 @@ export function sentence(spec: ClipSpec, edge: 'start' | 'end', dir: -1 | 1): Mo
   const w = words[pickI]
   let t = w.end + AIR_S
   if (pickI < words.length - 1) t = Math.min(t, words[pickI + 1].start - NEXT_GUARD_S)
-  return check(spec, { start: spec.start, end: Math.max(Math.min(t, file), w.end) })
+  return check(spec, { start: spec.start, end: Math.max(Math.min(t, file), w.end) }, hard)
 }
 
 // ---- Trim editor (phase 4) ----
@@ -82,7 +88,7 @@ export const HANGING_END = new Set([
   'lekin', 'kyunki', 'aur', 'toh', 'magar', 'agar', 'jab', 'ya', 'ki',
 ])
 
-export type Limits = { min: number; max: number; low?: number; high?: number }
+export type Limits = { min: number; max: number; low?: number; high?: number; hardMin?: number; hardMax?: number }
 export type Warning = { edge: 'start' | 'end' | 'length'; level: 'warn' | 'error'; text: string }
 
 type W = { text: string; start: number; end: number }
@@ -110,12 +116,15 @@ export function snapToWord(words: W[], edge: 'start' | 'end', t: number, free = 
   return r3(Math.max(e, words[best].end))
 }
 
-/** Hard limits a drag is held to: the spare video, and MIN/MAX_CLIP_S. */
-export function clampBounds(spec: ClipSpec, edge: 'start' | 'end', b: Bounds): Bounds {
+/** Hard limits a drag is held to: the spare video, and MIN/MAX_CLIP_S (or
+ * the project's own, see Hard). */
+export function clampBounds(spec: ClipSpec, edge: 'start' | 'end', b: Bounds, hard?: Hard): Bounds {
   const file = fileDuration(spec) ?? spec.end
+  const lo = hardMin(hard)
+  const hi = hardMax(hard)
   let { start, end } = b
-  if (edge === 'start') start = Math.min(Math.max(0, start, end - MAX_CLIP_S), end - MIN_CLIP_S)
-  else end = Math.max(Math.min(file, end, start + MAX_CLIP_S), start + MIN_CLIP_S)
+  if (edge === 'start') start = Math.min(Math.max(0, start, end - hi), end - lo)
+  else end = Math.max(Math.min(file, end, start + hi), start + lo)
   return { start: r3(Math.max(0, start)), end: r3(Math.min(file, end)) }
 }
 

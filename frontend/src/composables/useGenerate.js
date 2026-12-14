@@ -30,6 +30,28 @@ export const CLIP_LENGTHS = [
   { value: 'long', label: 'Long (35–60 s)' },
 ]
 
+// What to make: separate clips, or one "Top N" ranking video of the best
+// moments for a theme (backend pipeline/ranking.py).
+export const MODES = [
+  { value: 'clips', label: 'Clips', hint: 'Separate captioned clips' },
+  { value: 'ranking', label: 'Ranking video', hint: 'One Top N countdown of the best moments' },
+]
+
+export const RANKING_THEMES = [
+  { value: 'oops', label: 'Oops / fails', hint: 'Fails, accidents, things going wrong' },
+  { value: 'funniest', label: 'Funniest', hint: 'Jokes that land, people losing it' },
+  { value: 'craziest', label: 'Craziest', hint: 'Shocking, unbelievable moments' },
+  { value: 'satisfying', label: 'Most satisfying', hint: 'Perfect shots, clean wins' },
+  { value: 'custom', label: 'Custom', hint: 'Describe the moments yourself' },
+]
+
+export const RANKING_COUNTS = [3, 4, 5, 6, 7, 8, 9, 10]
+
+export const RANKING_SHAPES = [
+  { value: '9:16', label: 'Vertical 9:16', hint: 'Shorts, TikTok, Reels' },
+  { value: '16:9', label: 'Wide 16:9', hint: 'YouTube' },
+]
+
 // Paste a link, pick a language, start a job: shared by the top bar and the
 // Home hero so both behave identically.
 export function useGenerate() {
@@ -38,6 +60,11 @@ export function useGenerate() {
   const contentType = ref('auto')
   const clipLength = ref('standard')
   const campaign = ref('none')
+  const mode = ref('clips')
+  const rankingCount = ref(5)
+  const rankingTheme = ref('oops')
+  const rankingPrompt = ref('')
+  const rankingAspect = ref('9:16')
   // The part of a long Twitch / Kick VOD to process ("1:30:00"); empty = all.
   const rangeStart = ref('')
   const rangeEnd = ref('')
@@ -90,12 +117,15 @@ export function useGenerate() {
     }
     return ''
   })
-  const canGenerate = computed(() => !!url.value.trim() && !sourceProblem.value && !probe.value.loading)
+  // A custom ranking theme needs its description.
+  const rankingProblem = computed(() => (mode.value === 'ranking' && rankingTheme.value === 'custom' && !rankingPrompt.value.trim()
+    ? 'Describe the moments to rank, e.g. "times someone gets soaked".' : ''))
+  const canGenerate = computed(() => !!url.value.trim() && !sourceProblem.value && !probe.value.loading && !rankingProblem.value)
 
   async function onGenerate() {
     if (!url.value || submitting.value) return
-    if (sourceProblem.value) {
-      error.value = sourceProblem.value
+    if (sourceProblem.value || rankingProblem.value) {
+      error.value = sourceProblem.value || rankingProblem.value
       return
     }
     submitting.value = true
@@ -114,6 +144,14 @@ export function useGenerate() {
 
   function options() {
     const out = { contentType: contentType.value, clipLength: clipLength.value, campaign: campaign.value }
+    if (mode.value === 'ranking') {
+      out.mode = 'ranking'
+      out.campaign = 'none'
+      out.ranking = {
+        count: rankingCount.value, theme: rankingTheme.value, aspect: rankingAspect.value,
+        prompt: rankingPrompt.value.trim() || null,
+      }
+    }
     if (isVod.value) {
       const start = parseClock(rangeStart.value)
       const end = parseClock(rangeEnd.value)
@@ -125,6 +163,8 @@ export function useGenerate() {
 
   return {
     url, language, contentType, clipLength, campaign, options, submitting, error,
+    mode, rankingCount, rankingTheme, rankingPrompt, rankingAspect, rankingProblem,
+    MODES, RANKING_THEMES, RANKING_COUNTS, RANKING_SHAPES,
     rangeStart, rangeEnd, source, isVod, probe, maxS, needsRange, sourceProblem, canGenerate,
     LANGUAGES, CONTENT_TYPES, CLIP_LENGTHS, CAMPAIGN_OPTIONS, onGenerate,
   }

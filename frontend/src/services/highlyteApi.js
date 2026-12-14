@@ -159,3 +159,14 @@ export const startUpload = (file) =>
 export const completeUpload = (uploadId, parts, language, opts = {}) =>
   api.post(`/api/uploads/${uploadId}/complete`, { parts, language, ...opts }).then(r => r.data)
 export const abortUpload = (uploadId) => api.delete(`/api/uploads/${uploadId}`)
+
+
+// Ranking videos (backend ranking_view / RankingEdit): save the editor's
+// changes, or save them and render the whole countdown as one video.
+export function saveRanking(jobId, edit) {
+  return api.put(`/api/jobs/${jobId}/ranking`, edit).then(r => r.data)
+}
+
+export function renderRanking(jobId, edit = null) {
+  return api.post(`/api/jobs/${jobId}/ranking/render`, edit).then(r => r.data)
+}
