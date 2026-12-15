@@ -81,6 +81,12 @@ def thumb_filename(clip_filename: str) -> str:
     return clip_filename.rsplit(".", 1)[0] + ".jpg"
 
 
+def shots_filename(clip_filename: str) -> str:
+    """clip_2.mp4 -> clip_2.shots.jpg: one blurred still per camera shot,
+    side by side, behind fit frames in the browser preview."""
+    return clip_filename.rsplit(".", 1)[0] + ".shots.jpg"
+
+
 def upload_clip(local_path: str, key: str) -> None:
     """Upload `local_path` to the bucket at `key`. Raises on failure —
     caller decides whether to keep the local file as a fallback (see

@@ -1,3 +1,4 @@
+import pytest
 import os
 
 import numpy as np
@@ -7,6 +8,20 @@ from backend.pipeline.selection import Clip
 from backend.pipeline.reframe import Detection
 from backend.pipeline.transcript import TranscriptSegment as Seg
 
+
+
+
+@pytest.fixture(autouse=True)
+def _eight_second_pad(monkeypatch):
+    # These tests were written for an 8 s spare window; the default is 20 s.
+    monkeypatch.setattr(clipprep, "SEGMENT_PAD_S", 8.0)
+
+
+def test_default_spare_window_is_twenty_seconds():
+    import importlib
+    import os
+    os.environ.pop("HIGHLYTE_SEGMENT_PAD_S", None)
+    assert importlib.reload(clipprep).SEGMENT_PAD_S == 20.0
 
 def test_segment_bounds_pads_and_clamps():
     assert clipprep.segment_bounds(11.0, 40.0, 100.0) == (3.0, 48.0)
@@ -67,7 +82,7 @@ def test_prepare_clip_builds_spec(tmp_path, monkeypatch):
     assert (spec.start, spec.end) == (8.0, 22.0)
     assert spec.source.duration == 30.0          # segment 3.0-33.0
     assert spec.source.width == 1920 and spec.source.url == ""
-    assert [(w.text, w.start, w.emphasis) for w in spec.words] == [("hey", 8.2, True), ("there", 8.5, False)]
+    assert [(w.text, w.start, w.emphasis) for w in spec.words] == [("hey", 8.2, 2), ("there", 8.5, 0)]
     assert spec.wordsApprox is False
     assert spec.hookTitle == "Hook"
     assert spec.viralityScore == 10.0  # clamped
@@ -199,3 +214,16 @@ def test_prepare_clip_removes_raw_download_when_cut_fails(tmp_path, monkeypatch)
     except RuntimeError:
         pass
     assert not any(n.endswith(".src.mp4") for n in os.listdir(os.path.join(tmp_path, "abc123def456")))
+
+
+def test_audio_peaks_follow_the_loudness(tmp_path):
+    import subprocess
+    from backend.pipeline import cut
+    path = str(tmp_path / "a.mp4")
+    # 1 s of silence then 1 s of tone.
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=1",
+                    "-f", "lavfi", "-i", "sine=f=440:d=1:r=16000", "-filter_complex", "[0][1]concat=n=2:v=0:a=1",
+                    "-c:a", "aac", path], check=True)
+    peaks = cut.audio_peaks(path)
+    assert 38 <= len(peaks) <= 42
+    assert max(peaks[:15]) < 10 and min(peaks[25:38]) > 80

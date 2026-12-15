@@ -1,0 +1,124 @@
+{
+ "cases": [
+  {
+   "url": "https://www.twitch.tv/videos/1536751224",
+   "platform": "twitch",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://twitch.tv/videos/1536751224?t=1h2m3s",
+   "platform": "twitch",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://m.twitch.tv/riotgames/v/6528877",
+   "platform": "twitch",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://player.twitch.tv/?video=v6528877&parent=x",
+   "platform": "twitch",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://clips.twitch.tv/FaintLightGullWholeWheat",
+   "platform": "twitch",
+   "kind": "clip",
+   "error": null
+  },
+  {
+   "url": "https://www.twitch.tv/rtainjapan/clip/FaintLightGullWholeWheat?filter=clips",
+   "platform": "twitch",
+   "kind": "clip",
+   "error": null
+  },
+  {
+   "url": "twitch.tv/videos/635475444",
+   "platform": "twitch",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://www.twitch.tv/riotgames",
+   "platform": "twitch",
+   "kind": null,
+   "error": "channel"
+  },
+  {
+   "url": "https://www.twitch.tv/riotgames/videos",
+   "platform": "twitch",
+   "kind": null,
+   "error": "list"
+  },
+  {
+   "url": "https://www.twitch.tv/riotgames/clips",
+   "platform": "twitch",
+   "kind": null,
+   "error": "list"
+  },
+  {
+   "url": "https://kick.com/xqc/videos/01a24db9-fbe0-74dd-9cbf-b0f7d4fc49ad",
+   "platform": "kick",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://kick.com/video/01a24db9-fbe0-74dd-9cbf-b0f7d4fc49ad",
+   "platform": "kick",
+   "kind": "vod",
+   "error": null
+  },
+  {
+   "url": "https://kick.com/xqc?clip=clip_01M99JVEN8YK9JA35ETGTRD0VQ",
+   "platform": "kick",
+   "kind": "clip",
+   "error": null
+  },
+  {
+   "url": "https://kick.com/xqc/clips/clip_01M99JVEN8YK9JA35ETGTRD0VQ",
+   "platform": "kick",
+   "kind": "clip",
+   "error": null
+  },
+  {
+   "url": "https://kick.com/xqc",
+   "platform": "kick",
+   "kind": null,
+   "error": "channel"
+  },
+  {
+   "url": "https://kick.com/xqc/videos",
+   "platform": "kick",
+   "kind": null,
+   "error": "list"
+  },
+  {
+   "url": "https://kick.com/categories/games",
+   "platform": "kick",
+   "kind": null,
+   "error": "other"
+  },
+  {
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+   "platform": "youtube",
+   "kind": "video",
+   "error": null
+  },
+  {
+   "url": "https://youtu.be/dQw4w9WgXcQ",
+   "platform": "youtube",
+   "kind": "video",
+   "error": null
+  },
+  {
+   "url": "https://example.com/some/video.mp4",
+   "platform": "other",
+   "kind": "other",
+   "error": null
+  }
+ ]
+}

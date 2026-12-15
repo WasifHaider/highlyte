@@ -30,6 +30,7 @@ const style = (layout: ClipStyle['layout'], captionPosition: ClipStyle['captionP
   aspect: '9:16',
   zoom: 'off',
   tighten: 'off',
+  cutaway: 'fit', captionFont: 'preset',
 })
 
 describe('resolveView with shots', () => {

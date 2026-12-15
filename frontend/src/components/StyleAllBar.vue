@@ -22,12 +22,20 @@
         <UiSelect v-model="form.tighten" :options="TIGHTEN" labelledby="style-all-tighten-label" />
       </div>
       <div class="field">
+        <span class="field-label" id="style-all-cutaway-label">Cutaways</span>
+        <UiSelect v-model="form.cutaway" :options="CUTAWAYS" labelledby="style-all-cutaway-label" />
+      </div>
+      <div class="field">
         <span class="field-label" id="style-all-zoom-label">Zoom</span>
         <UiSelect v-model="form.zoom" :options="ZOOMS" labelledby="style-all-zoom-label" />
       </div>
       <div class="field">
-        <span class="field-label" id="style-all-font-label">Font</span>
+        <span class="field-label" id="style-all-font-label">Hook font</span>
         <UiSelect v-model="form.font" :options="FONTS" labelledby="style-all-font-label" />
+      </div>
+      <div class="field">
+        <span class="field-label" id="style-all-caption-font-label">Caption font</span>
+        <UiSelect v-model="form.captionFont" :options="CAPTION_FONTS" labelledby="style-all-caption-font-label" />
       </div>
       <div class="field">
         <span class="field-label" id="style-all-progress-label">Progress bar</span>
@@ -50,7 +58,7 @@ import { onUnmounted, reactive, ref } from 'vue'
 import { useJobStore } from '../stores/jobStore'
 import UiSelect from './ui/UiSelect.vue'
 import UiColorField from './ui/UiColorField.vue'
-import { ASPECTS, FONTS, LAYOUTS, PRESETS, PROGRESS_BARS, TIGHTEN, ZOOMS } from '../utils/clipStyle'
+import { ASPECTS, CAPTION_FONTS, CUTAWAYS, DEFAULT_CAPTION_PRESET, FONTS, LAYOUTS, PRESETS, PROGRESS_BARS, TIGHTEN, ZOOMS } from '../utils/clipStyle'
 
 const APPLIED_MESSAGE_MS = 2400
 const layoutOptions = LAYOUTS.map(l => ({ value: l.value, label: l.label }))
@@ -61,13 +69,15 @@ const jobStore = useJobStore()
 const first = jobStore.clips.find(c => c.spec)?.style || {}
 const form = reactive({
   layout: first.layout || 'fit',
-  captionPreset: first.captionPreset || 'karaoke',
+  captionPreset: first.captionPreset === 'pop' ? DEFAULT_CAPTION_PRESET : (first.captionPreset || DEFAULT_CAPTION_PRESET),
+  captionFont: first.captionFont || 'preset',
   accent: first.accent || '#FFD400',
   font: first.font || 'montserrat',
   progressBar: first.progressBar || 'off',
   aspect: first.aspect || '9:16',
   zoom: first.zoom || 'off',
   tighten: first.tighten || 'off',
+  cutaway: first.cutaway || 'fit',
   showHook: first.showHook ?? true,
 })
 const appliedCount = ref(0)

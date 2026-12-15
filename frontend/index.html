@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -7,6 +7,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600&family=Sora:wght@600&display=swap" rel="stylesheet" />
     <title>Highlyte</title>
+    <script>
+      // Before first paint, so a light-mode user never sees a dark flash.
+      try { if (localStorage.getItem('highlyte-theme') === 'light') document.documentElement.dataset.theme = 'light' } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

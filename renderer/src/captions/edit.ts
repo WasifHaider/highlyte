@@ -1,4 +1,5 @@
 import type { Word } from '../schema'
+import { emphasisLevel } from './anim'
 import { paginate } from './paginate'
 
 // Caption lines for editing use the clean preset's limits, so a line is the
@@ -35,7 +36,7 @@ export function editLine(words: Word[], line: Line, text: string): Word[] {
   } else if (tokens.length === 0) {
     replaced = []
   } else {
-    const emphasised = new Set(line.words.filter(x => x.emphasis).map(x => norm(x.text)))
+    const emphasised = new Map(line.words.filter(x => emphasisLevel(x) > 0).map(x => [norm(x.text), emphasisLevel(x)]))
     const weights = tokens.map(t => t.length + 1)
     const total = weights.reduce((a, b) => a + b, 0)
     const span = line.end - line.start
@@ -49,8 +50,13 @@ export function editLine(words: Word[], line: Line, text: string): Word[] {
       acc += weights[i]
       const end = i === tokens.length - 1 ? line.end : line.start + (span * acc) / total
       if (nextStart !== undefined) start = Math.min(start, nextStart)
-      return { text: t, start: round3(start), end: round3(Math.max(end, start)), emphasis: emphasised.has(norm(t)) }
+      return { text: t, start: round3(start), end: round3(Math.max(end, start)), emphasis: emphasised.get(norm(t)) ?? 0 }
     })
   }
   return [...before, ...replaced, ...after]
+}
+
+// Tap-to-change emphasis in the caption editor: none -> marked -> key -> none.
+export function cycleEmphasis(words: Word[], index: number): Word[] {
+  return words.map((w, i) => (i === index ? { ...w, emphasis: ((emphasisLevel(w) + 1) % 3) as 0 | 1 | 2 } : w))
 }

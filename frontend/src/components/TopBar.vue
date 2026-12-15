@@ -3,11 +3,11 @@
     <div class="topbar-inner">
       <div class="brand-group">
         <router-link to="/" class="brand" aria-label="Highlyte home">
-          <img src="/logo-mark.svg" alt="" class="brand-mark" width="28" height="28" />
+          <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-label">Highlyte</span>
         </router-link>
         <nav class="tabs">
-          <router-link to="/" class="tab" exact-active-class="tab-active">Home</router-link>
+          <router-link to="/" class="tab" exact-active-class="tab-active">New</router-link>
           <router-link
             to="/projects"
             class="tab"
@@ -19,27 +19,15 @@
         </nav>
       </div>
       <div class="right-group">
-        <div v-if="route.name !== 'home'" class="linkgroup">
-          <input
-            v-model="url"
-            type="text"
-            placeholder="Paste a YouTube link"
-            class="input link-input"
-            @keyup.enter="onGenerate"
-          />
-          <div class="segmented" role="group" aria-label="Spoken language">
-            <button
-              v-for="opt in LANGUAGES"
-              :key="opt.value"
-              type="button"
-              :aria-pressed="language === opt.value"
-              @click="language = opt.value"
-            >{{ opt.label }}</button>
-          </div>
-          <button class="btn btn-primary link-generate" :disabled="submitting || !url" @click="onGenerate">
-            <BusyLabel :busy="submitting" idle="Generate" busy-text="Starting…" />
-          </button>
-        </div>
+        <router-link v-if="route.name !== 'home'" to="/" class="btn btn-primary new-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="new-label">New project</span>
+        </router-link>
+        <button type="button" class="btn btn-ghost theme-btn" :aria-label="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'"
+          :title="theme === 'dark' ? 'Light mode' : 'Dark mode'" @click="toggleTheme">
+          <svg v-if="theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        </button>
         <div class="account">
           <button class="btn btn-secondary" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
             <span class="account-label">{{ auth.me?.team.name || 'Account' }}</span>
@@ -61,14 +49,17 @@
 <script setup>
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useGenerate } from '../composables/useGenerate'
+import { savedTheme, setTheme } from '../utils/theme'
 import { useAuthStore } from '../stores/authStore'
 import { useJobStore } from '../stores/jobStore'
-import BusyLabel from './ui/BusyLabel.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { url, language, submitting, LANGUAGES, onGenerate } = useGenerate()
+const theme = ref(savedTheme())
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  setTheme(theme.value)
+}
 const auth = useAuthStore()
 const jobStore = useJobStore()
 const menuOpen = ref(false)
@@ -130,22 +121,13 @@ async function onLogout() {
 .tab:hover { color: var(--ink); background: var(--accent-soft); }
 .tab-active { color: var(--accent-text); background: var(--accent-soft); }
 .right-group { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; justify-content: flex-end; }
-/* Input, language switch and Generate read as one control: shared borders,
-   squared inner corners, one height. min-width: 0 lets the input shrink so
-   the group never spills under the account button. */
-.linkgroup { display: flex; align-items: stretch; flex: 1; min-width: 0; max-width: 480px; height: 36px; }
-@media (max-width: 1024px) { .linkgroup { display: none; } }
-.link-input { flex: 1; min-width: 120px; height: 36px; border-radius: var(--radius) 0 0 var(--radius); }
-.linkgroup .segmented {
-  flex-shrink: 0; align-items: center; height: 36px; border-radius: 0; border-left: 0; border-right: 0;
-}
-.linkgroup .segmented button { height: 30px; }
-.link-generate { flex-shrink: 0; height: 36px; border-radius: 0 var(--radius) var(--radius) 0; }
-.link-generate:disabled { opacity: 1; background: var(--accent); color: rgba(255,255,255,.7); }
+.new-btn { text-decoration: none; }
+.theme-btn { width: 36px; padding: 0; }
+@media (max-width: 640px) { .new-label { display: none; } .new-btn { width: 36px; padding: 0; } }
 .account { position: relative; flex-shrink: 0; }
 .account-menu {
   position: absolute; right: 0; top: calc(100% + 6px); min-width: 200px; padding: 10px;
-  box-shadow: 0 1px 2px rgba(0,0,0,.04); z-index: 30;
+  box-shadow: var(--shadow-pop); z-index: 30; background: var(--surface-raised);
 }
 .account-email { padding: 4px 6px 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px; word-break: break-all; font-size: 12.5px; }
 .menu-link, .logout { width: 100%; justify-content: flex-start; text-decoration: none; }

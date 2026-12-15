@@ -27,16 +27,26 @@ api.interceptors.response.use(
   },
 )
 
-export function createJob(url, language = 'hinglish') {
-  return api.post('/api/generate', { url, language }).then(r => r.data)
+// opts: { contentType: 'auto'|'podcast'|'stream'|'talk'|'other',
+//         clipLength: 'short'|'standard'|'long' }; the server defaults both.
+export function createJob(url, language = 'hinglish', opts = {}) {
+  return api.post('/api/generate', { url, language, ...opts }).then(r => r.data)
+}
+
+// What a pasted link is (platform, title, length, needsRange), or a 400 whose
+// message says why it can't be clipped (a channel, a live stream, a list).
+export function inspectSource(url) {
+  return api.get('/api/source', { params: { url } }).then(r => r.data)
 }
 
 export function getJobStatus(jobId) {
   return api.get(`/api/status/${jobId}`).then(r => r.data)
 }
 
-export function retrySelection(jobId) {
-  return api.post(`/api/jobs/${jobId}/select`).then(r => r.data)
+// partial: finish with what Groq's daily limit allows now instead of
+// pausing again (the job page offers it after a pause).
+export function retrySelection(jobId, { partial = false } = {}) {
+  return api.post(`/api/jobs/${jobId}/select`, null, { params: partial ? { partial: true } : {} }).then(r => r.data)
 }
 
 export function listProjects(params = {}) {
@@ -87,6 +97,24 @@ export function regenerateClip(clipId) {
   return api.post(`/api/clips/${clipId}/regenerate`).then(r => r.data)
 }
 
+// The project's campaign preset and post text (backend campaigns.py).
+export function saveCampaign(jobId, campaign) {
+  return api.put(`/api/jobs/${jobId}/campaign`, campaign).then(r => r.data)
+}
+
+// The Replace panel: the moments this clip could become, best first.
+export function getAlternatives(clipId) {
+  return api.get(`/api/clips/${clipId}/alternatives`).then(r => r.data)
+}
+
+export function replaceClip(clipId, moment) {
+  return api.post(`/api/clips/${clipId}/replace`, { start: moment.start, end: moment.end }).then(r => r.data)
+}
+
+export function undoClip(clipId) {
+  return api.post(`/api/clips/${clipId}/undo`).then(r => r.data)
+}
+
 export function clipSrtUrl(clipId) {
   return `${baseURL}/api/clips/${clipId}/captions.srt`
 }
@@ -128,6 +156,17 @@ export const setMyBrandKit = kit => api.put('/api/me/brand-kit', kit).then(r => 
 // Video upload: the browser sends the parts straight to R2 (see uploader.js).
 export const startUpload = (file) =>
   api.post('/api/uploads', { filename: file.name, size: file.size, contentType: file.type || null }).then(r => r.data)
-export const completeUpload = (uploadId, parts, language) =>
-  api.post(`/api/uploads/${uploadId}/complete`, { parts, language }).then(r => r.data)
+export const completeUpload = (uploadId, parts, language, opts = {}) =>
+  api.post(`/api/uploads/${uploadId}/complete`, { parts, language, ...opts }).then(r => r.data)
 export const abortUpload = (uploadId) => api.delete(`/api/uploads/${uploadId}`)
+
+
+// Ranking videos (backend ranking_view / RankingEdit): save the editor's
+// changes, or save them and render the whole countdown as one video.
+export function saveRanking(jobId, edit) {
+  return api.put(`/api/jobs/${jobId}/ranking`, edit).then(r => r.data)
+}
+
+export function renderRanking(jobId, edit = null) {
+  return api.post(`/api/jobs/${jobId}/ranking/render`, edit).then(r => r.data)
+}

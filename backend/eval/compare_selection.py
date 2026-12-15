@@ -23,6 +23,14 @@ other than 20b are saved as "<model>@<variant>-<n>.json" and reported as
     python -m backend.eval.compare_selection --jobs 48ec2e8a39e7 --runs 2 \\
         --models groq,gpt-oss-120b --gold eval-runs/gold.json
 
+--cache keeps every ranker window's answer in
+<out>/<job>/window-cache-<model>.json, keyed by prompt version and window
+text (ranker.window_key), so a variant re-run on the same transcript only
+pays for windows it hasn't seen. Cached runs repeat the same answers, so use
+it to rescore, not with --runs 2+ to measure run-to-run variation.
+--content-type sets the ranker guidance (podcast, stream, talk, other) for
+the variants that use the live prompt.
+
 Uses GROQ_KEY from the environment (.env). Each run of a long video costs
 several Groq calls against that key's daily limit.
 """
@@ -37,11 +45,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import db
-from ..pipeline import groq_llm, scoring
+from ..pipeline import groq_llm, ranker, scoring
 from ..pipeline.groq_llm import ChatResult
 from ..pipeline.ingest import duration_label
 from ..pipeline.segments import from_dict as segment_from_dict
-from ..pipeline.selection import rank_and_pack
+from ..pipeline.selection import SelectionOptions, rank_and_pack
 from .prompts import VARIANTS
 
 GOLD_MATCH = 0.5     # a kept clip covers a gold moment at this overlap
@@ -117,10 +125,15 @@ def _kept(c: scoring.Candidate) -> Kept:
     )
 
 
-def run_once(segments, loudness, chat, variant: str, run: int, label: str | None = None) -> Run:
+def run_once(segments, loudness, chat, variant: str, run: int, label: str | None = None,
+             store: dict | None = None, content_type: str | None = None) -> Run:
     rejects: list[str] = []
     v = VARIANTS[variant]
-    out = rank_and_pack(segments, loudness, chat, template=v.template, clock=v.clock, rerank=v.rerank, rejects=rejects)
+    template = v.template
+    if content_type and template == ranker.PROMPT:
+        template = SelectionOptions(content_type=content_type).template()
+    out = rank_and_pack(segments, loudness, chat, template=template, clock=v.clock, rerank=v.rerank,
+                        rejects=rejects, store=store)
     answers = getattr(chat, "answers", [])
     counts: dict[str, int] = {}
     for r in rejects:
@@ -196,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="eval-runs")
     ap.add_argument("--models", default="groq", help=f"comma-separated, from: {', '.join(groq_llm.MODEL_NAMES)}")
     ap.add_argument("--replay", action="store_true", help="reuse saved answers instead of calling Groq")
+    ap.add_argument("--cache", action="store_true", help="reuse ranker window answers across runs and variants")
+    ap.add_argument("--content-type", choices=[t for t in ranker.CONTENT_TYPES if t != "auto"])
     args = ap.parse_args(argv)
 
     variants = [v.strip() for v in args.variants.split(",") if v.strip()]
@@ -233,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
         for model in models:
             # 20b runs keep the names they had before --models existed.
             plain = groq_llm.MODEL_NAMES[model] == groq_llm.GROQ_MODEL
+            cache_path = os.path.join(job_dir, f"window-cache-{groq_llm.MODEL_NAMES[model].split('/')[-1]}.json")
+            store = None
+            if args.cache and not args.replay:
+                store = (json.load(open(cache_path, encoding="utf-8")) if os.path.exists(cache_path)
+                         else ranker.new_store())
             for variant in variants:
                 stem = variant if plain else f"{model}@{variant}"
                 label = variant if plain else f"{variant} @ {model}"
@@ -248,11 +268,15 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         print(f"{job_id}: {label} run {i}...", file=sys.stderr)
                         try:
-                            run = run_once(segments, loudness, RecordingChat(chats[model]), variant, i, label)
+                            run = run_once(segments, loudness, RecordingChat(chats[model]), variant, i, label,
+                                           store=store, content_type=args.content_type)
                         except groq_llm.SelectionFailed as e:
                             print(f"{job_id}: {label} run {i} failed: {e}", file=sys.stderr)
                             continue
                         _save(path, run)
+                        if store is not None:
+                            with open(cache_path, "w", encoding="utf-8") as f:
+                                json.dump(store, f, ensure_ascii=False)
                     runs.append(run)
         sections.append(report(job_id, title, runs, gold_all.get(job_id)))
 

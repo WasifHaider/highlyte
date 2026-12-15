@@ -2,7 +2,7 @@
   <div class="auth-page">
     <form class="auth-card" @submit.prevent="submit">
       <div class="brand">
-        <img src="/logo-mark.svg" alt="" width="28" height="28" class="logo" />
+        <span class="brand-mark logo" aria-hidden="true"></span>
         <span class="wordmark">Highlyte</span>
       </div>
       <h1>Log in to Highlyte</h1>

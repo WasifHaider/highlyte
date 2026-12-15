@@ -26,7 +26,7 @@ export default defineConfig({
     // The API is served from this same origin in development, so the
     // backend's httpOnly login cookies travel with every request.
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      '/api': (process.env.HIGHLYTE_API || 'http://127.0.0.1:8700').trim(),
     },
   },
   preview: {
@@ -35,7 +35,7 @@ export default defineConfig({
     // Same proxy as the dev server, so a production build served by
     // `vite preview` can log in too.
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      '/api': (process.env.HIGHLYTE_API || 'http://127.0.0.1:8700').trim(),
     },
   },
 })

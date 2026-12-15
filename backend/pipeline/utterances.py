@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import lang as langs
+from .lang import LangPack
 from .segments import Segment, SegWord
 
 PAUSE_S = 0.35
@@ -111,18 +113,18 @@ def flat_words(utterances: list[Utterance]) -> list[SegWord]:
     return [w for u in utterances for w in u.words]
 
 
-def _is_closing(u: Utterance) -> bool:
+def _is_closing(u: Utterance, lang: LangPack = langs.HINGLISH) -> bool:
     text = f" {' '.join(norm(w.t) for w in u.words)} "
-    return any(f" {p} " in text for p in CLOSING_PHRASES)
+    return any(f" {p} " in text for p in lang.closing_phrases)
 
 
-def _bridges(prev: Utterance, nxt: Utterance) -> bool:
+def _bridges(prev: Utterance, nxt: Utterance, lang: LangPack = langs.HINGLISH) -> bool:
     return (prev.words[-1].t.endswith("?")
-            or norm(prev.words[-1].t) in HANGING_END
-            or norm(nxt.words[0].t) in CONTINUATION_START)
+            or norm(prev.words[-1].t) in lang.hanging_end_words
+            or norm(nxt.words[0].t) in lang.continuation_start)
 
 
-def build_thought_units(utterances: list[Utterance]) -> list[ThoughtUnit]:
+def build_thought_units(utterances: list[Utterance], lang: LangPack = langs.HINGLISH) -> list[ThoughtUnit]:
     units: list[ThoughtUnit] = []
     cur: list[Utterance] = []
     bridged = 0.0
@@ -131,10 +133,10 @@ def build_thought_units(utterances: list[Utterance]) -> list[ThoughtUnit]:
             prev = cur[-1]
             gap = u.start - prev.end
             join = False
-            if u.end - cur[0].start <= MAX_UNIT_S and not _is_closing(u):
+            if u.end - cur[0].start <= MAX_UNIT_S and not _is_closing(u, lang):
                 if gap < UNIT_PAUSE_S:
                     join = True
-                elif (gap <= BRIDGE_MAX_GAP_S and _bridges(prev, u)
+                elif (gap <= BRIDGE_MAX_GAP_S and _bridges(prev, u, lang)
                       and bridged + (u.end - prev.end) <= BRIDGE_MAX_EXTRA_S):
                     join = True
                     bridged += u.end - prev.end

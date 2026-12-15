@@ -8,7 +8,10 @@
     </div>
     <div class="body">
       <div class="title">{{ project.videoTitle || 'Untitled video' }}</div>
-      <div v-if="project.videoChannel" class="channel muted">{{ project.videoChannel }}</div>
+      <div v-if="project.videoChannel || sourceOnly" class="channel muted">
+        <SourceBadge v-if="sourceOnly" class="card-badge" :platform="project.platform" />
+        {{ project.videoChannel }}
+      </div>
       <div class="status-row">
         <template v-if="processing">
           <span class="chip">Processing</span>
@@ -71,10 +74,13 @@ import { isProcessing } from '../utils/projects'
 import { deleteProject, retryProject, retrySelection } from '../services/highlyteApi'
 import ConfirmDialog from './ui/ConfirmDialog.vue'
 import BusyLabel from './ui/BusyLabel.vue'
+import SourceBadge from './SourceBadge.vue'
 
 const props = defineProps({ project: { type: Object, required: true } })
 const emit = defineEmits(['deleted', 'retried'])
 
+// Twitch and Kick projects say so; YouTube is the default and stays quiet.
+const sourceOnly = computed(() => ['twitch', 'kick'].includes(props.project.platform))
 const retrying = ref(false)
 const retryError = ref('')
 
@@ -144,6 +150,7 @@ const processing = computed(() => isProcessing(props.project))
 .body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 4px; }
 .title { font-weight: 600; font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .channel { font-size: 12.5px; }
+.card-badge { margin-right: 6px; }
 .status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; }
 .time { margin-left: auto; }
 .retry-btn { height: 24px; padding: 0 10px; font-size: 12px; }

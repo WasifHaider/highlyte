@@ -1,6 +1,7 @@
 """Ranker prompts under evaluation. `current` is what production uses
-(ranker.PROMPT); candidates live here until the comparison script shows they
-do better, then replace ranker.PROMPT. Every template has {transcript} and
+(ranker.PROMPT, with start times); candidates live here until the comparison
+script shows they do better, then replace ranker.PROMPT. `v1` is the prompt
+production used before the v2 wording went live, kept for comparisons. Every template has {transcript} and
 {n} slots, with literal braces doubled. `clock` adds each utterance's start
 time (m:ss) to the transcript lines."""
 from __future__ import annotations
@@ -14,7 +15,28 @@ from ..pipeline import ranker
 class Variant:
     template: str
     clock: bool = False
-    rerank: bool = False  # add the shortlist pass (pipeline/shortlist.py)
+    # The shortlist pass (pipeline/shortlist.py): True always, None only when
+    # there are more candidates than clips (what production does), False never.
+    rerank: bool | None = False
+
+
+V1 = """You pick short-form clips from a podcast transcript. Each line is one utterance: "<id>: <text>". A blank line separates complete thoughts. The text mixes English with Roman-script Hindi/Urdu.
+
+{transcript}
+
+Pick up to {n} clips. Each clip is a range of utterances from "s" to "e" (ids from above) that:
+- makes sense to someone who has seen nothing else of this podcast;
+- is one complete idea: setup and payoff, question and answer, or claim and explanation;
+- lasts about 12-35 seconds;
+- never starts on toh, matlab, uh, um, so or like;
+- never ends on lekin, kyunki, aur, but or because.
+
+Score each from 0 to 1: "standalone" (makes sense alone), "hook" (how hard its first 3 seconds grab a scrolling viewer), "payoff" (how satisfying its ending is). Set "starts_mid" or "ends_mid" to true if it starts or ends in the middle of a thought.
+
+Reply with ONLY a JSON array, no prose:
+[{{"s":"u12","e":"u19","standalone":0.8,"hook":0.7,"payoff":0.6,"starts_mid":false,"ends_mid":false,"reason":"at most 12 words"}}]
+If nothing here is worth clipping, reply [].
+"""
 
 
 V2 = """You pick short-form clips (Reels, Shorts, TikTok) from a podcast transcript. Each line is one utterance: "<id> [m:ss]: <text>", where m:ss is when it starts. A blank line separates complete thoughts. The text mixes English with Roman-script Hindi/Urdu.
@@ -51,8 +73,12 @@ If nothing here is worth clipping, reply [].
 """
 
 VARIANTS: dict[str, Variant] = {
-    "current": Variant(ranker.PROMPT),
+    "current": Variant(ranker.PROMPT, clock=True),
+    "v1": Variant(V1),
     "v2": Variant(V2, clock=True),
-    "current+rerank": Variant(ranker.PROMPT, rerank=True),
+    "current+rerank": Variant(ranker.PROMPT, clock=True, rerank=True),
+    # Exactly what a live job does: the v3 prompt and the shortlist pass
+    # only when there are more candidates than clips.
+    "live": Variant(ranker.PROMPT, clock=True, rerank=None),
     "v2+rerank": Variant(V2, clock=True, rerank=True),
 }

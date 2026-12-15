@@ -32,6 +32,12 @@ def is_enabled() -> bool:
     return get_client() is not None
 
 
+# Job columns added by later migrations. If the database hasn't had that
+# migration yet, the upsert is retried without them, so a backend deployed
+# before `supabase db push` still saves jobs (just without the new fields).
+OPTIONAL_JOB_COLUMNS = ("selection_report", "content_type", "selection_state")
+
+
 def upsert_job(row: dict[str, Any]) -> None:
     client = get_client()
     if client is None:
@@ -39,7 +45,28 @@ def upsert_job(row: dict[str, Any]) -> None:
     try:
         client.table("jobs").upsert(row).execute()
     except Exception as e:  # noqa: BLE001
-        print(f"[supabase] upsert_job failed: {e}")
+        missing = [c for c in OPTIONAL_JOB_COLUMNS if c in row and c in str(e)]
+        if not missing:
+            print(f"[supabase] upsert_job failed: {e}")
+            return
+        print(f"[supabase] jobs is missing {', '.join(missing)}; run the latest migration. Saving without them.")
+        try:
+            client.table("jobs").upsert({k: v for k, v in row.items() if k not in missing}).execute()
+        except Exception as e2:  # noqa: BLE001
+            print(f"[supabase] upsert_job failed: {e2}")
+
+
+# Clip columns added by a later migration (20261209120000_clip_revisions):
+# writes are retried without them when the database doesn't have them yet.
+OPTIONAL_CLIP_COLUMNS = ("revisions",)
+
+
+def _without_missing(fields: dict[str, Any], error: Exception) -> dict[str, Any] | None:
+    missing = [c for c in OPTIONAL_CLIP_COLUMNS if c in fields and c in str(error)]
+    if not missing:
+        return None
+    print(f"[supabase] clips is missing {', '.join(missing)}; run the latest migration. Saving without them.")
+    return {k: v for k, v in fields.items() if k not in missing}
 
 
 def insert_clips(rows: list[dict[str, Any]]) -> None:
@@ -156,7 +183,14 @@ def update_clip(clip_id: str, fields: dict[str, Any]) -> None:
     try:
         client.table("clips").update(fields).eq("id", clip_id).execute()
     except Exception as e:  # noqa: BLE001
-        print(f"[supabase] update_clip failed: {e}")
+        retry = _without_missing(fields, e)
+        if retry is None:
+            print(f"[supabase] update_clip failed: {e}")
+            return
+        try:
+            client.table("clips").update(retry).eq("id", clip_id).execute()
+        except Exception as e2:  # noqa: BLE001
+            print(f"[supabase] update_clip failed: {e2}")
 
 
 def update_clip_checked(clip_id: str, fields: dict[str, Any]) -> None:
@@ -166,7 +200,13 @@ def update_clip_checked(clip_id: str, fields: dict[str, Any]) -> None:
     client = get_client()
     if client is None:
         return
-    client.table("clips").update(fields).eq("id", clip_id).execute()
+    try:
+        client.table("clips").update(fields).eq("id", clip_id).execute()
+    except Exception as e:  # noqa: BLE001
+        retry = _without_missing(fields, e)
+        if retry is None:
+            raise
+        client.table("clips").update(retry).eq("id", clip_id).execute()
 
 
 def list_clips(team_id: str, limit: int = 100) -> list[dict[str, Any]]:

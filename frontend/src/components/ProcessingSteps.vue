@@ -70,8 +70,8 @@ const progressText = computed(() => {
   display: flex; align-items: center; justify-content: center;
   transition: background 200ms ease-out, border-color 200ms ease-out;
 }
-.step-marker.pending { border: 1px solid var(--border); background: #fff; }
-.step-marker.active { border: 2px solid var(--accent); background: #fff; animation: softPulse 1.6s ease-in-out infinite; }
+.step-marker.pending { border: 1px solid var(--border); background: var(--surface); }
+.step-marker.active { border: 2px solid var(--accent); background: var(--surface); animation: softPulse 1.6s ease-in-out infinite; }
 .step-marker.active .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .step-marker.done { background: var(--accent); border: 1px solid var(--accent); }
 .step-marker.done .check { color: #fff; font-size: 11px; line-height: 1; }

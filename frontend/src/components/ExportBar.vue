@@ -16,6 +16,10 @@
       >{{ a.value }}</button>
     </div>
     <div class="divider"></div>
+    <button type="button" class="queue-link" :aria-expanded="jobStore.queueOpen" @click="jobStore.queueOpen = !jobStore.queueOpen">
+      Queue<span v-if="jobStore.campaign.preset !== 'none'" class="queue-dot" aria-hidden="true"></span>
+    </button>
+    <div class="divider"></div>
     <a v-if="zipUrl" class="zip-link" :href="zipUrl">
       <span class="zip-full">Download zip</span>
       <span class="zip-short">Zip</span>
@@ -65,8 +69,8 @@ const zipUrl = computed(() => {
 .export-pill {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30;
   display: flex; align-items: center; gap: 16px;
-  background: #fff; border: 1px solid var(--border); border-radius: 999px;
-  box-shadow: 0 4px 12px rgba(0,0,0,.08);
+  background: var(--surface-raised); border: 1px solid var(--border); border-radius: 999px;
+  box-shadow: var(--shadow-pop);
   padding: 10px 16px;
   max-width: calc(100vw - 32px);
 }
@@ -79,9 +83,15 @@ const zipUrl = computed(() => {
 .shapes-label { font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
 .shape-chip {
   height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border);
-  background: #fff; color: var(--ink-soft); font-size: 12px; font-weight: 600; cursor: pointer;
+  background: var(--surface); color: var(--ink-soft); font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.shape-chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.shape-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.queue-link {
+  border: none; background: none; cursor: pointer; font: 600 13.5px var(--font-sans); color: var(--ink-soft);
+  display: inline-flex; align-items: center; gap: 6px; padding: 0;
+}
+.queue-link:hover, .queue-link[aria-expanded="true"] { color: var(--accent-text); }
+.queue-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .export-btn { height: 32px; border-radius: 999px; padding: 0 16px; white-space: nowrap; }
 @media (max-width: 480px) {
   .export-pill { gap: 10px; padding: 10px 12px; }

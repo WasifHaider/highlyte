@@ -21,7 +21,8 @@ describe('schema', () => {
 
   it('rejects a bad accent and an unknown preset', () => {
     expect(clipStyleSchema.safeParse({ ...style, accent: 'red' }).success).toBe(false)
-    expect(clipStyleSchema.safeParse({ ...style, captionPreset: 'neon' }).success).toBe(false)
+    expect(clipStyleSchema.safeParse({ ...style, captionPreset: 'wobble' }).success).toBe(false)
+    expect(clipStyleSchema.safeParse({ ...style, captionPreset: 'neon' }).success).toBe(true)
   })
 
   it('rejects a hookTitle over 80 chars', () => {

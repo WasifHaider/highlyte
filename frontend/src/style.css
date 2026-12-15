@@ -1,25 +1,75 @@
-/* Highlyte design tokens: minimal teal (.superdesign/design-system.md). */
-:root {
-  --bg: #FFFFFF;
-  --bg-subtle: #F7F6F2;
+/* Highlyte design tokens (.superdesign/design-system.md). Dark is the
+   default; <html data-theme="light"> switches to light (utils/theme.js). */
+/* Colours come from the logo (public/logo-mark.svg, favicon.svg): its deep
+   teal #004741 and cream #F0EDE4. Light uses the teal itself as the accent;
+   dark uses lighter tints of the same hue, because #004741 is too dark to
+   read on a dark surface. */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #081110;
+  --bg-subtle: #0D1918;
+  --surface: #101E1D;
+  --surface-raised: #162726;
+  --surface-2: #1A2D2B;
+  --input-bg: #0B1514;
+  --border: #213634;
+  --border-strong: #30504D;
+  --ink: #F0EDE4;
+  --ink-soft: #B9BFB8;
+  --ink-faint: #7F8D89;
+  --accent: #157971;
+  --accent-hover: #0F6B64;
+  --accent-soft: rgba(45,185,170,0.16);
+  --accent-text: #75D7CB;
+  --on-accent: #FFFFFF;
+  --logo: #F0EDE4;
+  --danger: #F87171;
+  --danger-soft: rgba(248,113,113,0.12);
+  --warning: #FBBF24;
+  --warning-soft: rgba(251,191,36,0.12);
+  --success: #66BB6A;
+  --success-soft: rgba(102,187,106,0.13);
+  --veil: rgba(8,17,16,0.55);
+  --shimmer: #1A2D2B;
+  --shadow-pop: 0 12px 40px rgba(0,0,0,0.5);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #FAF8F3;
+  --bg-subtle: #F3F0E8;
   --surface: #FFFFFF;
-  --border: #E6E6E1;
-  --ink: #14201F;
-  --ink-soft: #5B6664;
-  --ink-faint: #9AA3A1;
+  --surface-raised: #FFFFFF;
+  --surface-2: #ECE8DD;
+  --input-bg: #FFFFFF;
+  --border: #E1DDD0;
+  --border-strong: #C5BFAE;
+  --ink: #0F1F1D;
+  --ink-soft: #4A5B58;
+  --ink-faint: #76837F;
   --accent: #004741;
-  --accent-hover: #00362F;
-  --accent-soft: rgba(0,71,65,0.08);
+  --accent-hover: #00332E;
+  --accent-soft: rgba(0,71,65,0.09);
   --accent-text: #004741;
+  --on-accent: #F0EDE4;
+  --logo: #004741;
   --danger: #B42318;
   --danger-soft: #FEF3F2;
   --warning: #B54708;
   --warning-soft: #FFFAEB;
+  --success: #2F7D32;
+  --success-soft: #EEF7EE;
+  --veil: rgba(250,248,243,0.55);
+  --shimmer: #ECE8DD;
+  --shadow-pop: 0 12px 40px rgba(15,31,29,0.14);
+}
+:root {
   --font-sans: 'Public Sans', sans-serif;
   --font-brand: 'Sora', sans-serif;
   --radius: 8px;
   --radius-card: 12px;
+  --radius-pill: 999px;
   --ease: 140ms ease-out;
+  --topbar-h: 56px;
 }
 
 * { box-sizing: border-box; }
@@ -34,7 +84,10 @@ html, body, #app {
   line-height: 20px;
 }
 
-a { color: var(--accent); }
+a { color: var(--accent-text); }
+/* The logo mark, coloured by the theme (--logo) through a mask. */
+.brand-mark { display: block; width: 28px; height: 28px; flex-shrink: 0; background-color: var(--logo);
+  -webkit-mask: url(/logo-mark.svg) center / contain no-repeat; mask: url(/logo-mark.svg) center / contain no-repeat; }
 .tabular { font-variant-numeric: tabular-nums; }
 .muted { color: var(--ink-soft); }
 .faint { color: var(--ink-faint); }
@@ -53,7 +106,7 @@ a { color: var(--accent); }
 }
 .btn:disabled { cursor: not-allowed; opacity: .55; }
 .btn:active:not(:disabled) { transform: translateY(1px); }
-.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary { background: var(--accent); color: var(--on-accent); }
 .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--border); }
 .btn-secondary:hover:not(:disabled) { background: var(--bg-subtle); }
@@ -63,7 +116,7 @@ a { color: var(--accent); }
 
 .input {
   height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: #fff; color: var(--ink); font: 400 14px var(--font-sans); outline: none;
+  background: var(--input-bg); color: var(--ink); font: 400 14px var(--font-sans); outline: none;
   transition: border-color var(--ease), box-shadow var(--ease), background var(--ease), color var(--ease);
 }
 /* Teal keyboard focus ring everywhere instead of the browser's black one;
@@ -80,7 +133,19 @@ a { color: var(--accent); }
   transition: background var(--ease), color var(--ease);
 }
 .chip-warning { background: var(--warning-soft); color: var(--warning); }
-.chip-accent { background: var(--accent-soft); color: var(--accent); }
+.chip-accent { background: var(--accent-soft); color: var(--accent-text); }
+.chip-success { background: var(--success-soft); color: var(--success); }
+
+/* Grouped pill chips (choices such as content type and campaign). */
+.pill-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border-radius: var(--radius-pill);
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink-soft);
+  font: 500 13px var(--font-sans); cursor: pointer; transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+.pill:hover:not(:disabled) { border-color: var(--border-strong); color: var(--ink); }
+.pill[aria-pressed="true"], .pill.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.pill:disabled { opacity: .5; cursor: not-allowed; }
 .chip-danger { background: var(--danger-soft); color: var(--danger); }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); transition: border-color var(--ease), box-shadow var(--ease); }
@@ -91,7 +156,7 @@ a { color: var(--accent); }
   border: 1px solid transparent; background: transparent; color: var(--ink-soft);
   font: 600 12.5px var(--font-sans); padding: 0 10px; height: 30px; border-radius: 6px; cursor: pointer;
 }
-.segmented button[aria-pressed="true"] { background: #fff; border-color: var(--border); color: var(--accent); }
+.segmented button[aria-pressed="true"] { background: var(--surface-raised); border-color: var(--border); color: var(--accent-text); }
 
 .danger-note { background: var(--danger-soft); color: var(--danger); border-radius: var(--radius); padding: 8px 12px; font-size: 13px; }
 .warning-note { background: var(--warning-soft); color: var(--warning); border-radius: var(--radius); padding: 8px 12px; font-size: 13px; }
@@ -100,7 +165,7 @@ a { color: var(--accent); }
 @keyframes softPulse { 0%,100% { opacity: 1; } 50% { opacity: .6; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.skeleton { background: linear-gradient(90deg, var(--bg-subtle) 0%, #EFEEE8 40%, var(--bg-subtle) 80%); background-size: 200% 100%; animation: shimmer 1.2s ease-in-out infinite; border-radius: 6px; }
+.skeleton { background: linear-gradient(90deg, var(--bg-subtle) 0%, var(--shimmer) 40%, var(--bg-subtle) 80%); background-size: 200% 100%; animation: shimmer 1.2s ease-in-out infinite; border-radius: 6px; }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
 @keyframes dotPulse { 0%,100%{transform:scale(1);opacity:1;} 50%{transform:scale(1.18);opacity:.65;} }

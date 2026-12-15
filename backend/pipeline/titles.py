@@ -12,7 +12,7 @@ from .utterances import norm
 
 TAGS = ["Strong opinion", "Key insight", "Funny moment", "Actionable advice", "Contrarian take", "Wild claim"]
 HOOK_TITLE_MAX_WORDS = 8
-MAX_EMPHASIS_WORDS = 5
+MAX_EMPHASIS_WORDS = 8
 CODE_EMPHASIS_WORDS = 3
 MAX_TOKENS = 1200         # enough for 8 clips
 TOKENS_PER_CLIP = 150     # long videos get up to 12 (scoring.max_clips)
@@ -30,13 +30,13 @@ STOPWORDS = {
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 
-PROMPT = """You write short-form video metadata for podcast clips. The text mixes English with Roman-script Hindi/Urdu.
+PROMPT = """You write short-form video metadata for clips cut from long videos (podcasts, streams, talks). The text may mix English with Roman-script Hindi/Urdu.
 
 {clips}
 
 For each clip id above return:
 - "hook_title": at most 8 words, punchy, in the same language mix the speakers use;
-- "emphasis": up to 5 single words copied exactly from that clip's text that carry its meaning;
+- "emphasis": up to 8 single words copied exactly from that clip's text that carry its meaning (numbers, names, strong or surprising words);
 - "tag": one of {tags}.
 
 Reply with ONLY a JSON array, no prose:

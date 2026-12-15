@@ -1,6 +1,6 @@
 <template>
   <div class="job-view">
-    <div class="page" :class="{ editing: !!jobStore.editingClipId }">
+    <div class="page">
       <div class="job-layout">
         <div class="job-main">
           <Transition name="fade">
@@ -36,18 +36,29 @@
             <div v-if="jobStore.selectionFailed" class="selection-failed card">
               <p class="sf-title">Clip selection didn't finish</p>
               <p class="sf-msg">{{ jobStore.job.error }}</p>
-              <p class="sf-sub">The transcript is saved, so a retry skips the download and transcription.</p>
-              <button class="btn btn-primary" :disabled="retrying" @click="onRetry">
-                <BusyLabel :busy="retrying" idle="Retry selection" busy-text="Retrying…" />
-              </button>
+              <p class="sf-sub">
+                The transcript is saved, so a retry skips the download and transcription<template v-if="paused">,
+                and the {{ jobStore.job.selectionReport.windowsDone }} of {{ jobStore.job.selectionReport.windows }}
+                parts already analysed aren't paid for again</template>.
+              </p>
+              <div class="sf-actions">
+                <button class="btn btn-primary" :disabled="retrying" @click="onRetry()">
+                  <BusyLabel :busy="retrying" :idle="paused ? 'Resume selection' : 'Retry selection'" busy-text="Retrying…" />
+                </button>
+                <button v-if="paused" class="btn btn-secondary" :disabled="retrying" @click="onRetry(true)">
+                  Use the analysed part now
+                </button>
+              </div>
             </div>
           </Transition>
 
           <Transition name="fade">
             <p v-if="jobStore.isDone && jobStore.job?.selectionNote" class="subtle-note selection-note">{{ jobStore.job.selectionNote }}</p>
           </Transition>
+          <SelectionReport v-if="jobStore.isDone" :report="jobStore.job?.selectionReport" />
 
-          <ClipList v-if="jobStore.isDone" />
+          <RankingEditor v-if="jobStore.isDone && isRanking" />
+          <ClipList v-else-if="jobStore.isDone" />
         </div>
 
         <ClipEditPanel v-if="jobStore.isDone" />
@@ -55,8 +66,9 @@
     </div>
 
     <Transition name="export-slide">
-      <ExportBar v-if="jobStore.isDone" />
+      <ExportBar v-if="jobStore.isDone && !isRanking && !jobStore.editingClipId" />
     </Transition>
+    <ExportQueue :open="jobStore.isDone && !isRanking && jobStore.queueOpen && !jobStore.editingClipId" @close="jobStore.queueOpen = false" />
   </div>
 </template>
 
@@ -68,8 +80,11 @@ import ProcessingSteps from '../components/ProcessingSteps.vue'
 import ClipList from '../components/ClipList.vue'
 import ExportBar from '../components/ExportBar.vue'
 import ClipEditPanel from '../components/ClipEditPanel.vue'
+import ExportQueue from '../components/ExportQueue.vue'
 import SkeletonCard from '../components/ui/SkeletonCard.vue'
 import BusyLabel from '../components/ui/BusyLabel.vue'
+import SelectionReport from '../components/SelectionReport.vue'
+import RankingEditor from '../components/RankingEditor.vue'
 
 const props = defineProps({ id: { type: String, required: true } })
 const jobStore = useJobStore()
@@ -84,17 +99,21 @@ const STATUS_NOTES = {
   selection_failed: 'Clip selection needs a retry',
 }
 
+const isRanking = computed(() => jobStore.job?.mode === 'ranking')
+
 const statusNote = computed(() => {
   const status = jobStore.job?.status
+  if (status === 'done' && isRanking.value) return 'Processed · ' + jobStore.clips.length + ' moments ranked'
   if (status === 'done') return `Processed · ${jobStore.clips.length} highlights found`
   return STATUS_NOTES[status] || ''
 })
 
+const paused = computed(() => !!jobStore.job?.selectionReport?.paused)
 const retrying = ref(false)
-async function onRetry() {
+async function onRetry(partial = false) {
   retrying.value = true
   try {
-    await jobStore.retrySelection()
+    await jobStore.retrySelection({ partial })
   } finally {
     retrying.value = false
   }
@@ -111,6 +130,9 @@ function startForId(id) {
   jobStore.editingClipId = null
   jobStore.previewClipId = null
   jobStore.captionDrafts = {}
+  jobStore.resetCampaignDraft()
+  jobStore.resetRanking()
+  jobStore.queueOpen = false
   jobStore.clearSaveTracking()
   jobStore.startPolling()
 }
@@ -140,20 +162,9 @@ watch(() => props.id, (newId) => startForId(newId))
 .sf-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
 .sf-msg { margin: 0; font-size: 14px; color: var(--ink-soft); }
 .sf-sub { margin: 0 0 8px; font-size: 12.5px; color: var(--ink-faint); }
+.sf-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .selection-note { margin: 0 0 32px; display: inline-block; }
 .job-layout { display: flex; }
-/* While a clip is being edited, keep the clips column where it was and let
-   the edit panel take the space to its right, out to the window edge,
-   instead of squeezing the column from inside the centred 1120px page. */
-@media (min-width: 1024px) {
-  .page.editing {
-    max-width: none;
-    margin-left: max(0px, calc((100% - 1120px) / 2));
-    margin-right: 0;
-    padding-right: 0;
-  }
-  .page.editing .job-main { max-width: 1072px; }
-}
 .job-main { flex: 1; min-width: 0; }
 
 .visually-hidden {
@@ -168,7 +179,6 @@ watch(() => props.id, (newId) => startForId(newId))
 .video-row-skeleton .text-80 { width: 80%; max-width: 360px; }
 .video-row-skeleton .text-40 { width: 40%; max-width: 180px; }
 /* Mirrors ClipList's .clip-grid so the loading skeleton lines up with the
-   real grid that replaces it once the first status arrives. */
-.clip-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
-@media (min-width: 1500px) { .clip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+   real board that replaces it once the first status arrives. */
+.clip-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
 </style>

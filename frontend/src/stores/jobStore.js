@@ -5,14 +5,18 @@ import {
   retrySelection as apiRetrySelection, saveClipStyle, startRender,
   saveBounds as apiSaveBounds, resetBounds as apiResetBounds,
   swapClip as apiSwapClip, regenerateClip as apiRegenerateClip,
+  saveRanking as apiSaveRanking, renderRanking as apiRenderRanking,
+  saveCampaign as apiSaveCampaign, getAlternatives as apiGetAlternatives, replaceClip as apiReplaceClip, undoClip as apiUndoClip,
 } from '../services/highlyteApi'
 import { layoutAllowed } from '../utils/clipStyle'
 import { toClipTime } from '@renderer/lib/timeline'
+import { emptyCampaign } from '../utils/campaigns'
 
 const POLL_INTERVAL_MS = 1000
 const RENDER_POLL_MS = 2000
 const STYLE_SAVE_DELAY_MS = 500
 const BOUNDS_SAVE_DELAY_MS = 500
+const CAMPAIGN_SAVE_DELAY_MS = 600
 
 // Debounced saves waiting to go out, and saves already in flight, per clip.
 // Kept outside Pinia state: they are bookkeeping, not something to render.
@@ -41,6 +45,9 @@ function track(saves, clipId, promise, onChange) {
   return p
 }
 
+const RANKING_SAVE_DELAY_MS = 600
+const RANKING_RENDER_POLL_MS = 2000
+
 export const useJobStore = defineStore('job', {
   state: () => ({
     currentJobId: null,
@@ -66,12 +73,30 @@ export const useJobStore = defineStore('job', {
     // each), so mounting one per card made every clip compete for bandwidth.
     previewClipId: null,
     captionDrafts: {},
+    // The campaign as edited here, ahead of the debounced save (a status
+    // poll must not put the server's older copy back). Null when unedited.
+    campaignDraft: null,
+    // The export queue drawer (ExportQueue.vue) is open.
+    queueOpen: false,
+    campaignSaving: false,
+    campaignError: null,
+    // Ranking videos: the editor's changes ahead of the debounced save (a
+    // RankingEdit, see backend main.py), the save's state, and the whole
+    // countdown's export {id, status, progress, error, downloadUrl}.
+    rankingDraft: null,
+    rankingSaving: false,
+    rankingError: null,
+    rankingRender: null,
+    _rankingTimer: null,
+    _rankingRenderTimer: null,
+    _campaignTimer: null,
     // Bumped on every change to the module-level save-tracking maps below, so
     // `savingClip` (a getter over those non-reactive Maps) re-evaluates.
     _saveActivityTick: 0,
   }),
   getters: {
     clips: (state) => state.job?.clips || [],
+    campaign: (state) => ({ ...emptyCampaign(), ...(state.campaignDraft || state.job?.campaign || {}) }),
     selectedCount: (state) => Object.values(state.selected).filter(Boolean).length,
     allSelected: (state) => {
       const clips = state.job?.clips || []
@@ -107,9 +132,9 @@ export const useJobStore = defineStore('job', {
     },
   },
   actions: {
-    async submitUrl(url, language = 'hinglish') {
+    async submitUrl(url, language = 'hinglish', opts = {}) {
       this.error = null
-      const { job_id } = await createJob(url, language)
+      const { job_id } = await createJob(url, language, opts)
       return this.openNewJob(job_id)
     },
     // A job just created (from a link or an upload) becomes the current one.
@@ -123,9 +148,92 @@ export const useJobStore = defineStore('job', {
       this.editingClipId = null
       this.previewClipId = null
       this.captionDrafts = {}
+      this.resetCampaignDraft()
       this.clearSaveTracking()
       this.startPolling()
       return job_id
+    },
+    // The ranking as the editor shows it: the server's copy with any unsaved
+    // edits on top.
+    rankingSettings() {
+      const server = this.job?.ranking
+      if (!server) return null
+      const d = this.rankingDraft
+      if (!d) return server
+      return { ...server, ...d, labels: { ...server.labels, ...(d.labels || {}) } }
+    },
+    updateRanking(patch) {
+      const cur = this.rankingDraft || {}
+      const next = { ...cur, ...patch }
+      if (patch.labels) next.labels = { ...(cur.labels || {}), ...patch.labels }
+      this.rankingDraft = next
+      this.rankingError = null
+      clearTimeout(this._rankingTimer)
+      const jobId = this.currentJobId
+      this._rankingTimer = setTimeout(() => this._saveRanking(jobId), RANKING_SAVE_DELAY_MS)
+    },
+    async _saveRanking(jobId) {
+      const body = this.rankingDraft
+      if (!body || this.currentJobId !== jobId) return
+      const sent = JSON.stringify(body)
+      this.rankingSaving = true
+      try {
+        const res = await apiSaveRanking(jobId, body)
+        if (this.currentJobId !== jobId || !this.job) return
+        this.job.ranking = res
+        if (JSON.stringify(this.rankingDraft) === sent) this.rankingDraft = null
+      } catch (e) {
+        this.rankingError = apiErrorMessage(e, 'Failed to save the ranking')
+      } finally {
+        this.rankingSaving = false
+      }
+    },
+    // Save any unsaved edits and render the countdown as one video.
+    async renderRanking() {
+      const jobId = this.currentJobId
+      if (!jobId) return
+      clearTimeout(this._rankingTimer)
+      clearTimeout(this._rankingRenderTimer)
+      const body = this.rankingDraft
+      const sent = JSON.stringify(body)
+      this.rankingError = null
+      this.rankingRender = { status: 'queued', progress: 0 }
+      try {
+        const res = await apiRenderRanking(jobId, body)
+        if (this.currentJobId !== jobId) return
+        if (JSON.stringify(this.rankingDraft) === sent) this.rankingDraft = null
+        this.rankingRender = res
+        this._pollRankingRender(jobId, res.id)
+      } catch (e) {
+        this.rankingRender = null
+        this.rankingError = apiErrorMessage(e, 'Could not start the export.')
+      }
+    },
+    _pollRankingRender(jobId, renderId) {
+      clearTimeout(this._rankingRenderTimer)
+      const r = this.rankingRender
+      if (!r || r.id !== renderId || r.status === 'done' || r.status === 'error') return
+      this._rankingRenderTimer = setTimeout(async () => {
+        if (this.currentJobId !== jobId) return
+        try {
+          const next = await getRender(renderId)
+          if (this.currentJobId !== jobId || this.rankingRender?.id !== renderId) return
+          this.rankingRender = next
+        } catch (e) {
+          this.rankingRender = { ...this.rankingRender, status: 'error', error: apiErrorMessage(e, 'Lost track of the export.') }
+          return
+        }
+        this._pollRankingRender(jobId, renderId)
+      }, RANKING_RENDER_POLL_MS)
+    },
+    // A new project is opening: drop the old one's ranking edits and export.
+    resetRanking() {
+      clearTimeout(this._rankingTimer)
+      clearTimeout(this._rankingRenderTimer)
+      this.rankingDraft = null
+      this.rankingSaving = false
+      this.rankingError = null
+      this.rankingRender = null
     },
     async refresh() {
       if (!this.currentJobId) return
@@ -175,11 +283,11 @@ export const useJobStore = defineStore('job', {
         this._timer = null
       }
     },
-    async retrySelection() {
+    async retrySelection({ partial = false } = {}) {
       if (!this.currentJobId) return
       this.error = null
       try {
-        await apiRetrySelection(this.currentJobId)
+        await apiRetrySelection(this.currentJobId, { partial })
         this.startPolling()
       } catch (e) {
         this.error = apiErrorMessage(e, 'Could not retry clip selection.')
@@ -372,6 +480,75 @@ export const useJobStore = defineStore('job', {
         this.startPolling()
       } catch (e) {
         clip.actionError = apiErrorMessage(e, 'Failed to regenerate this clip')
+      }
+    },
+    // Change the project's campaign (preset, disclosure, hashtags, or one
+    // clip's post caption: { captions: { [clipId]: text } }); saved shortly.
+    updateCampaign(patch) {
+      const cur = this.campaign
+      const next = { ...cur, ...patch, captions: { ...cur.captions, ...(patch.captions || {}) } }
+      this.campaignDraft = next
+      this.campaignError = null
+      clearTimeout(this._campaignTimer)
+      const jobId = this.currentJobId
+      this._campaignTimer = setTimeout(async () => {
+        const body = this.campaignDraft
+        if (!body || this.currentJobId !== jobId) return
+        this.campaignSaving = true
+        try {
+          const res = await apiSaveCampaign(jobId, body)
+          if (this.currentJobId !== jobId || !this.job) return
+          this.job.campaign = res.campaign
+          this.job.lengthLimits = res.lengthLimits
+          if (JSON.stringify(this.campaignDraft) === JSON.stringify(res.campaign)) this.campaignDraft = null
+        } catch (e) {
+          this.campaignError = apiErrorMessage(e, 'Failed to save the campaign')
+        } finally {
+          this.campaignSaving = false
+        }
+      }, CAMPAIGN_SAVE_DELAY_MS)
+    },
+    // A new project is opening: drop the old one's unsaved campaign edit.
+    resetCampaignDraft() {
+      clearTimeout(this._campaignTimer)
+      this.campaignDraft = null
+      this.campaignError = null
+    },
+    // The Replace panel's list; throws so the panel can show the error.
+    async getAlternatives(clipId) {
+      return apiGetAlternatives(clipId)
+    },
+    // Swap in the picked moment. The clip keeps its look and edits that
+    // still fit; the old version can be put back with undoClip.
+    async replaceClip(clipId, moment) {
+      const clip = this.clips.find(c => c.id === clipId)
+      if (!clip) return false
+      clip.actionError = null
+      await this._beforeReplace(clipId)
+      try {
+        const res = await apiReplaceClip(clipId, moment)
+        clip.pendingAction = res.pendingAction
+        this.startPolling()
+        return true
+      } catch (e) {
+        clip.actionError = apiErrorMessage(e, 'Failed to replace this clip')
+        return false
+      }
+    },
+    async undoClip(clipId) {
+      const clip = this.clips.find(c => c.id === clipId)
+      if (!clip) return false
+      clip.actionError = null
+      await this._beforeReplace(clipId)
+      try {
+        await apiUndoClip(clipId)
+        this._dropRenders(clipId)
+        delete this.captionDrafts[clipId]
+        await this.refresh()
+        return true
+      } catch (e) {
+        clip.actionError = apiErrorMessage(e, 'Failed to undo')
+        return false
       }
     },
     // Before Swap/Regenerate: the clip is about to be replaced, so a queued

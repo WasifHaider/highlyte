@@ -2,8 +2,8 @@
 padded 16:9 segment (only that part of the video, never the whole thing), time its words, analyse faces, upload the segment,
 and describe the result as a ClipSpec. The renderer (Remotion) draws the
 final 9:16 short from that spec; no finished video is made here. The
-segment carries an 8 s spare window either side of the clip, so a later
-nudge or "include the next sentence" edit never needs a re-cut.
+segment carries a spare window either side of the clip (SEGMENT_PAD_S, 20 s
+by default), so trimming and extending in the editor never need a re-cut.
 """
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from typing import Callable
 
 from .. import storage
 from ..spec import ClipSpec, Source
-from . import cut, face_detect, reframe, shots, words
+from . import cut, cutdetect, face_detect, reframe, shots, words
 from .selection import Clip
 from .transcript import TranscriptSegment
 
 # Spare source video either side of the clip: nudges and "include the
 # next sentence" stay inside it, so they never need a re-cut.
-SEGMENT_PAD_S = 8.0
+SEGMENT_PAD_S = float(os.environ.get("HIGHLYTE_SEGMENT_PAD_S", "20"))
 
 # A face must show within this long of the clip start, or the clip gets a
 # "No face at start" QA flag.
@@ -62,6 +62,63 @@ def make_poster(segment_path: str, at_s: float) -> str | None:
         return None
 
 
+SHOT_POSTER_W, SHOT_POSTER_H = 72, 128   # 9:16, like the render's cover-cropped background
+SHOT_POSTER_BLUR = 4.0                    # sigma, in poster pixels
+MAX_SHOT_POSTERS = 60
+
+
+def make_shot_posters(segment_path: str, reframe_result) -> str | None:
+    """One blurred, centre-cropped 9:16 still per shot (from its middle),
+    side by side in clip_N.shots.jpg. The browser preview can't run a second
+    blurred video behind fit frames, and the single clip poster showed the
+    wrong picture behind B-roll; this strip gives each shot its own. Sets
+    each shot's `poster` index and `reframe.posters`. Best effort."""
+    shots_ = reframe_result.shots
+    if not shots_ or len(shots_) > MAX_SHOT_POSTERS:
+        return None
+    out = os.path.join(os.path.dirname(segment_path), storage.shots_filename(os.path.basename(segment_path)))
+    try:
+        import cv2
+        import numpy as np
+
+        cap = cv2.VideoCapture(segment_path)
+        stills = []
+        try:
+            for sh in shots_:
+                cap.set(cv2.CAP_PROP_POS_MSEC, (sh.start + sh.end) / 2 * 1000.0)
+                ok, frame = cap.read()
+                if not ok:
+                    raise RuntimeError(f"no frame at {(sh.start + sh.end) / 2:.2f}s")
+                h, w = frame.shape[:2]
+                cw = min(w, int(h * 9 / 16))
+                x0 = (w - cw) // 2
+                small = cv2.resize(frame[:, x0:x0 + cw], (SHOT_POSTER_W, SHOT_POSTER_H), interpolation=cv2.INTER_AREA)
+                stills.append(cv2.GaussianBlur(small, (0, 0), SHOT_POSTER_BLUR))
+        finally:
+            cap.release()
+        if not cv2.imwrite(out, np.hstack(stills), [cv2.IMWRITE_JPEG_QUALITY, 80]):
+            raise RuntimeError("could not write the strip")
+    except Exception as e:  # noqa: BLE001
+        print(f"[poster] shot strip failed for {segment_path}: {e}")
+        return None
+    for i, sh in enumerate(shots_):
+        sh.poster = i
+    reframe_result.posters = len(shots_)
+    return out
+
+
+def _reframe(path: str, fps: float, frames, times, thumbs, duration: float):
+    """Frame-accurate shots (cutdetect) when the frame scan works, else the
+    older 5 fps sample cuts."""
+    try:
+        scan = cutdetect.scan(path, fps)
+        end = scan.times[-1] + 1.0 / fps if scan.times else duration
+        return reframe.analyze_exact(frames, times, cutdetect.cut_times(scan), round(end, 4), scan)
+    except Exception as e:  # noqa: BLE001
+        print(f"[cutdetect] frame scan failed for {path}, using sampled cuts: {e}")
+        return reframe.analyze(frames, times, shots.cut_times(thumbs, times))
+
+
 def prepare_clip(
     *,
     job_id: str,
@@ -98,6 +155,11 @@ def prepare_clip(
             os.remove(raw_path)
     width, height, fps = cut.probe_video(local_path)
     silences = cut.detect_silences(local_path)
+    try:
+        peaks = cut.audio_peaks(local_path)
+    except Exception as e:  # noqa: BLE001
+        print(f"[peaks] waveform failed for {filename}: {e}")
+        peaks = []
     thumb_path = make_poster(local_path, offset)
 
     on_step("timing captions")
@@ -109,12 +171,12 @@ def prepare_clip(
         frames, times, thumbs = face_detect.sample_detections(local_path, face_detect.ensure_model(models_dir))
         opening = [f for t, f in zip(times, frames) if offset <= t <= offset + FACE_START_S]
         face_at_start = any(len(f) > 0 for f in opening) if opening else None
-        cuts = shots.cut_times(thumbs, times)
-        reframe_result = reframe.analyze(frames, times, cuts)
+        reframe_result = _reframe(local_path, fps, frames, times, thumbs, seg_end - seg_start)
     except Exception as e:  # noqa: BLE001
         print(f"[reframe] face analysis failed for {clip_id}, using fit: {e}")
         traceback.print_exc()
         reframe_result = reframe.fallback()
+    shots_path = make_shot_posters(local_path, reframe_result)
 
     on_step("uploading")
     storage_key = None
@@ -126,12 +188,14 @@ def prepare_clip(
             storage_key = key
         except Exception as e:  # noqa: BLE001
             print(f"[r2] upload failed for {job_id}/{filename}, keeping local copy: {e}")
-        if thumb_path is not None:
+        for still in (thumb_path, shots_path):
+            if still is None:
+                continue
             try:
-                storage.upload_thumb(thumb_path, storage.clip_key(job_id, os.path.basename(thumb_path)))
-                os.remove(thumb_path)
+                storage.upload_thumb(still, storage.clip_key(job_id, os.path.basename(still)))
+                os.remove(still)
             except Exception as e:  # noqa: BLE001
-                print(f"[r2] poster upload failed for {job_id}/{filename}, keeping local copy: {e}")
+                print(f"[r2] poster upload failed for {job_id}/{os.path.basename(still)}, keeping local copy: {e}")
 
     spec = ClipSpec(
         version=2,
@@ -145,5 +209,6 @@ def prepare_clip(
         viralityScore=max(0.0, min(10.0, round(clip.score, 1))),
         reframe=reframe_result,
         silences=silences,
+        peaks=peaks,
     )
     return PreparedClip(spec=spec, storage_key=storage_key, face_at_start=face_at_start, filename=filename)

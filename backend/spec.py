@@ -20,12 +20,25 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-LayoutKind = Literal["follow", "speaker", "split", "fit"]
-CaptionPreset = Literal["karaoke", "pop", "clean"]
+LayoutKind = Literal["follow", "speaker", "split", "fit", "gameplay"]
+# Caption styles: the ids of renderer/src/captions/presets.ts (31 offered in
+# the picker, plus the hidden classic "pop" kept for old clips).
+CaptionPreset = Literal[
+    "bold-pop", "karaoke", "typewriter", "one-word", "neon", "pop-3d", "gradient", "beast",
+    "boxed", "subtitle", "highlight", "comic", "terminal", "soft-glass", "magazine", "highlighter",
+    "paper", "label", "sticker",
+    "clean", "minimal", "handwritten", "serif", "quiet", "editorial", "notebook", "script-mix",
+    "cinema", "lyric", "duo", "retro",
+    "pop",
+]
+# New clips start on the stacked word-by-word style.
+DEFAULT_CAPTION_PRESET = "bold-pop"
 # Caption and hook-title fonts (renderer/src/fonts.ts loads each one).
 FontId = Literal["montserrat", "poppins", "anton", "bebas"]
+# The caption font: the preset's own, or a brand font over it.
+CaptionFont = Literal["preset", "montserrat", "poppins", "anton", "bebas"]
 ProgressBar = Literal["off", "top", "bottom"]
 # Output shape; renderer/src/constants.ts has the pixel size of each.
 Aspect = Literal["9:16", "4:5", "1:1"]
@@ -34,13 +47,28 @@ Zoom = Literal["off", "emphasis", "dynamic"]
 # Cutting dead air (renderer/src/lib/tighten.ts): pauses, or pauses and
 # filler words.
 Tighten = Literal["off", "pauses", "all"]
+# What the frame shows during a cutaway (a shot with no usable face, such as
+# B-roll or a screen): the whole picture letterboxed over a blurred copy
+# ("fit"), the middle of it filling the frame ("fill"), or the framing of
+# the shot before it kept as is ("hold").
+Cutaway = Literal["fit", "fill", "hold"]
 
 
 class Word(BaseModel):
     text: str
     start: float
     end: float
-    emphasis: bool = False
+    # 0 none, 1 marked (a key word from the titles call), 2 key (the
+    # strongest word of its caption page, pipeline/words.py). Specs from
+    # before levels stored true/false, read here as 1/0.
+    emphasis: int = Field(0, ge=0, le=2)
+
+    @field_validator("emphasis", mode="before")
+    @classmethod
+    def _level(cls, v: object) -> object:
+        if isinstance(v, bool):
+            return int(v)
+        return 0 if v is None else v
 
 
 class Source(BaseModel):
@@ -83,6 +111,9 @@ class Shot(BaseModel):
     end: float
     kind: ShotKind
     faceIds: list[int]
+    # Index of this shot's still in the clip's shot-poster strip
+    # (clip_N.shots.jpg), used behind fit frames in the browser preview.
+    poster: int | None = None
 
 
 class Reframe(BaseModel):
@@ -92,6 +123,12 @@ class Reframe(BaseModel):
     speakerTimeline: list[SpeakerTurn]
     # Empty for clips analysed before shots existed; they render as before.
     shots: list[Shot] = Field(default_factory=list)
+    # True when shots start exactly on frame-accurate cuts (Phase 2,
+    # cutdetect.py). Older specs start shots between two 5 fps samples, so
+    # the renderer holds the framing through longer no-face blips for them.
+    cutsExact: bool = False
+    # How many stills the clip's shot-poster strip holds (0 = none made).
+    posters: int = 0
 
 
 class ClipSpec(BaseModel):
@@ -109,6 +146,9 @@ class ClipSpec(BaseModel):
     # word times), for tightening. Empty for clips prepared before pauses
     # were measured: those can only have filler words cut.
     silences: list[list[float]] = Field(default_factory=list)
+    # Audio level of the cut file, 20 values a second, 0-100, for the trim
+    # editor's waveform. Empty for clips prepared before it existed.
+    peaks: list[int] = Field(default_factory=list)
 
 
 def window_duration(spec: dict) -> float | None:
@@ -132,6 +172,8 @@ class ClipStyle(BaseModel):
     aspect: Aspect = "9:16"
     zoom: Zoom = "off"
     tighten: Tighten = "off"
+    cutaway: Cutaway = "fit"
+    captionFont: CaptionFont = "preset"
 
 
 class BrandKit(BaseModel):
@@ -151,10 +193,39 @@ def brand_kit_from(raw: object) -> BrandKit | None:
         return None
 
 
-def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
+def facecam_like(spec: ClipSpec) -> bool:
+    """A small face that stays put for most of the clip: a streamer's
+    facecam over gameplay, the case for the gameplay layout (facecam on
+    top, the game below)."""
+    from statistics import median
+
+    faces = spec.reframe.faces
+    if not faces:
+        return False
+    main = max(faces, key=lambda f: len(f.track))
+    pts = main.track
+    if len(pts) < 3:
+        return False
+    # v2 tracks cover the whole cut file, v1 only the clip.
+    span = (spec.source.duration if spec.version == 2 and spec.source.duration else spec.end - spec.start) or 1.0
+    covered = (pts[-1].t - pts[0].t) / span
+    area = median(p.w * p.h for p in pts)
+    still = (max(p.cx for p in pts) - min(p.cx for p in pts)) < 0.12
+    return area < FACECAM_MAX_AREA and still and covered >= 0.5
+
+
+# Faces smaller than this (share of the frame) look like a facecam overlay.
+FACECAM_MAX_AREA = 0.03
+
+
+def default_style(spec: ClipSpec, kit: BrandKit | None = None, *, stream: bool = False) -> ClipStyle:
+    """`stream`: the job is a stream or gaming video; a clip with a
+    facecam then starts on the gameplay layout."""
     kit = kit or BrandKit()
+    layout = "gameplay" if stream and facecam_like(spec) else spec.reframe.auto
     return ClipStyle(
-        layout=spec.reframe.auto,
+        layout=layout,
+        captionPreset=DEFAULT_CAPTION_PRESET,
         showHook=spec.hookTitle is not None,
         hookTitle=spec.hookTitle,
         captionPosition="middle" if spec.reframe.auto == "split" else "lower",
@@ -167,7 +238,8 @@ def default_style(spec: ClipSpec, kit: BrandKit | None = None) -> ClipStyle:
 # Style fields added after renders were already cached. At their default
 # value they are left out of the fingerprints below, so a clip that doesn't
 # use them keeps the fingerprint (and the finished export) it already had.
-_LATER_FIELDS = {"font": "montserrat", "progressBar": "off", "aspect": "9:16", "zoom": "off", "tighten": "off"}
+_LATER_FIELDS = {"font": "montserrat", "progressBar": "off", "aspect": "9:16", "zoom": "off", "tighten": "off",
+                 "cutaway": "fit", "captionFont": "preset"}
 
 
 def _fingerprint_style(style: ClipStyle) -> dict:
@@ -185,11 +257,20 @@ def style_hash(style: ClipStyle) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _fingerprint_word(w: Word) -> dict:
+    # Levels 0/1 hash as the booleans they were before levels existed, so
+    # old clips keep their cached exports.
+    data = w.model_dump()
+    if data["emphasis"] in (0, 1):
+        data["emphasis"] = bool(data["emphasis"])
+    return data
+
+
 def render_hash(style: ClipStyle, words: list[Word], bounds: tuple[float, float] | None = None) -> str:
     """Fingerprint of everything an export depends on that a user can
     change: the style, the caption words and (once clips can be trimmed)
     the clip's bounds. Editing any of them must not reuse the old mp4."""
-    payload: dict = {"style": _fingerprint_style(style), "words": [w.model_dump() for w in words]}
+    payload: dict = {"style": _fingerprint_style(style), "words": [_fingerprint_word(w) for w in words]}
     if bounds is not None:
         payload["bounds"] = [round(bounds[0], 3), round(bounds[1], 3)]
     data = json.dumps(payload, sort_keys=True, separators=(",", ":"))

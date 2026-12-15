@@ -44,8 +44,8 @@ describe('editLine', () => {
 
   it('carries emphasis to a matching word when the count changes', () => {
     const out = editLine(words, first, 'hum YouTube pe sab hain.')
-    expect(out.find(x => x.text === 'YouTube')?.emphasis).toBe(true)
-    expect(out.find(x => x.text === 'sab')?.emphasis).toBe(false)
+    expect(out.find(x => x.text === 'YouTube')?.emphasis).toBe(1)
+    expect(out.find(x => x.text === 'sab')?.emphasis).toBe(0)
   })
 
   it('empty text removes the line', () => {

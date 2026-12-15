@@ -1,6 +1,8 @@
 fastapi==0.115.6
 uvicorn[standard]==0.32.1
-yt-dlp[default]>=2026.8.19
+# 2026.10.21 or newer: older releases fail every Kick VOD with HTTP 404
+# because Kick changed its VOD API.
+yt-dlp[default,curl-cffi]>=2026.12.12
 # yt-dlp plugin that fetches YouTube PO tokens from the pot-provider sidecar
 # (deploy/docker-compose.yml). Keep the same version as that sidecar's image.
 bgutil-ytdlp-pot-provider==2.0.2

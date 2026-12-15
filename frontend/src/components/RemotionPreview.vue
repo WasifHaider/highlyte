@@ -24,7 +24,16 @@ const props = defineProps({
   // The clip's still image, used by the preview as the blurred background
   // behind a fit frame (renders draw that background from the video).
   posterUrl: { type: String, default: null },
+  // One blurred still per camera shot (clip_N.shots.jpg), so the background
+  // behind a fit frame shows the current shot, as the export does.
+  shotsUrl: { type: String, default: null },
+  // The trim editor's loop: play only frames inFrame..outFrame, on repeat.
+  inFrame: { type: Number, default: null },
+  outFrame: { type: Number, default: null },
+  loop: { type: Boolean, default: false },
 })
+// `frame` fires as the Player moves (the trim editor's playhead).
+const emit = defineEmits(['frame'])
 
 const host = ref(null)
 let root = null
@@ -48,6 +57,22 @@ function detachFrameListener() {
   firstFrameListener = null
 }
 
+// Every frame update goes out as `frame`; one listener per Player instance.
+let frameInstance = null
+const onFrame = (e) => emit('frame', e.detail.frame)
+function trackFrames(instance) {
+  if (instance === frameInstance) return
+  frameInstance?.removeEventListener('frameupdate', onFrame)
+  frameInstance = instance
+  instance?.addEventListener('frameupdate', onFrame)
+}
+
+// For the trim editor: move the playhead without redrawing (no remount).
+function seekTo(frame) { playerInstance?.seekTo(Math.max(0, Math.round(frame))) }
+function play() { playerInstance?.play() }
+function pause() { playerInstance?.pause() }
+defineExpose({ seekTo, play, pause })
+
 function markReady() {
   ready.value = true
   detachFrameListener()
@@ -69,15 +94,23 @@ function draw() {
   if (!root) return
   const inputProps = { spec: plain(props.spec), style: plain(props.clipStyle) }
   if (props.posterUrl) inputProps.posterUrl = props.posterUrl
-  const key = JSON.stringify([inputProps, props.autoPlay])
+  if (props.shotsUrl) inputProps.shotsUrl = props.shotsUrl
+  const durationInFrames = clipFrames(inputProps.spec, inputProps.style.tighten)
+  const clampF = (f) => Math.max(0, Math.min(durationInFrames - 1, Math.round(f)))
+  const inFrame = props.inFrame == null ? null : clampF(props.inFrame)
+  let outFrame = props.outFrame == null ? null : clampF(props.outFrame)
+  if (inFrame != null && outFrame != null && outFrame <= inFrame) outFrame = null
+  const key = JSON.stringify([inputProps, props.autoPlay, inFrame, outFrame, props.loop])
   if (key === lastDrawn) return
   lastDrawn = key
-  const spec = inputProps.spec
   root.render(createElement(Player, {
     component: ClipComposition,
     inputProps,
     // Shorter than the clip when tightening cuts pauses (lib/tighten.ts).
-    durationInFrames: clipFrames(spec, inputProps.style.tighten),
+    durationInFrames,
+    inFrame,
+    outFrame,
+    loop: props.loop || inFrame != null,
     fps: FPS,
     compositionWidth: size.value.width,
     compositionHeight: size.value.height,
@@ -88,6 +121,7 @@ function draw() {
     ref: (instance) => {
       if (!instance) return
       playerInstance = instance
+      trackFrames(instance)
       if (ready.value || firstFrameListener) return
       firstFrameListener = () => markReady()
       instance.addEventListener('frameupdate', firstFrameListener)
@@ -105,11 +139,12 @@ onMounted(() => {
     rafId2 = requestAnimationFrame(markReady)
   })
 })
-watch(() => [props.spec, props.clipStyle, props.posterUrl], draw, { deep: true })
+watch(() => [props.spec, props.clipStyle, props.posterUrl, props.shotsUrl, props.inFrame, props.outFrame, props.loop], draw, { deep: true })
 onBeforeUnmount(() => {
   if (rafId1 != null) cancelAnimationFrame(rafId1)
   if (rafId2 != null) cancelAnimationFrame(rafId2)
   detachFrameListener()
+  trackFrames(null)
   root?.unmount()
   root = null
   lastDrawn = null

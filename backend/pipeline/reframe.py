@@ -201,7 +201,62 @@ def choose_auto(
     return "follow"
 
 
+# Phase 2, frame-accurate shots (cutdetect.py):
+# a shot shorter than this joins the previous one (a flash or a transition
+# frame, too short to reframe for).
+MIN_EXACT_SHOT_S = 0.3
+# Two shots whose pictures (mean thumbnails either side of the cut) differ
+# less than this are the same camera: a flash, a lighting change.
+SAME_SCENE = 0.04
+# A no-face shot this close to its neighbour's picture, with fewer face
+# samples than NONE_MIN_SAMPLES, is the same shot where the detector
+# blinked (motion blur, a hand over the face), not a cutaway.
+SAME_SCENE_LOOSE = 0.08
+NONE_MIN_SAMPLES = 3
+SCENE_PROBE_S = 0.5
+
+
+def _shots_from_ranges(frames: list[list[Detection]], times: list[float],
+                       ranges: list[tuple[int, int, float, float]]):
+    """Tracks, timeline and shots for shot ranges (i0, i1, start, end):
+    samples [i0, i1) belong to the shot from `start` to `end` seconds."""
+    all_tracks: list[_Track] = []
+    timeline: list[SpeakerTurn] = []
+    shots: list[Shot] = []
+    speaker_switches = False
+    for i0, i1, start, end in ranges:
+        ts = times[i0:i1]
+        tracks = keep_main_tracks(build_tracks(frames[i0:i1], ts), len(ts)) if ts else []
+        base = len(all_tracks)
+        for tr in tracks:
+            tr.id += base  # ids unique across the whole clip
+        kind, face_ids = _shot_kind(tracks, len(ts)) if ts else ("none", [])
+        shots.append(Shot(start=round(start, 4), end=round(end, 4), kind=kind, faceIds=face_ids))
+        turns = speaker_timeline(tracks, ts)
+        if kind == "two" and len(turns) > 1:
+            speaker_switches = True
+        for turn in turns:
+            t = start if turn.t == 0.0 else turn.t
+            if not timeline or timeline[-1].faceId != turn.faceId:
+                timeline.append(SpeakerTurn(t=round(t, 3), faceId=turn.faceId))
+        all_tracks.extend(tracks)
+    return all_tracks, timeline, shots, speaker_switches
+
+
+def _finish(frames, all_tracks, timeline, shots, speaker_switches, exact: bool = False) -> Reframe:
+    all_tracks.sort(key=lambda tr: len(tr.points), reverse=True)
+    return Reframe(
+        auto=choose_auto(frames, all_tracks, shots, speaker_switches),
+        faces=[FaceTrack(id=tr.id, track=smooth(tr.points)) for tr in all_tracks],
+        speakerTimeline=timeline,
+        shots=shots,
+        cutsExact=exact,
+    )
+
+
 def analyze(frames: list[list[Detection]], times: list[float], cuts: list[float] | None = None) -> Reframe:
+    """Reframe from 5 fps face samples. `cuts` are sample times (the old,
+    sample-accurate path); see analyze_exact for frame-accurate cuts."""
     if cuts is None:
         tracks = keep_main_tracks(build_tracks(frames, times), len(times))
         timeline = speaker_timeline(tracks, times)
@@ -211,42 +266,109 @@ def analyze(frames: list[list[Detection]], times: list[float], cuts: list[float]
             speakerTimeline=timeline,
         )
 
-    all_tracks: list[_Track] = []
-    timeline: list[SpeakerTurn] = []
-    shots: list[Shot] = []
-    speaker_switches = False
     # A shot's layout should switch as close to the actual cut as possible,
     # not just at the next sample, which can lag the cut by up to one sample
     # gap (0.2 s at 5 fps). Start it at the midpoint between the sample just
     # before the cut and the cut sample itself.
-    for k, (i0, i1) in enumerate(shot_ranges.split_shots(times, cuts)):
-        ts = times[i0:i1]
-        tracks = keep_main_tracks(build_tracks(frames[i0:i1], ts), len(ts))
-        base = len(all_tracks)
-        for tr in tracks:
-            tr.id += base  # ids unique across the whole clip
+    ranges: list[tuple[int, int, float, float]] = []
+    split = shot_ranges.split_shots(times, cuts)
+    for k, (i0, i1) in enumerate(split):
         start = 0.0 if k == 0 else round((times[i0 - 1] + times[i0]) / 2, 3)
-        end = times[i1] if i1 < len(times) else ts[-1]
-        kind, face_ids = _shot_kind(tracks, len(ts))
-        shots.append(Shot(start=round(start, 3), end=round(end, 3), kind=kind, faceIds=face_ids))
-        if k > 0:
-            shots[-2] = Shot(start=shots[-2].start, end=start, kind=shots[-2].kind, faceIds=shots[-2].faceIds)
-        turns = speaker_timeline(tracks, ts)
-        if kind == "two" and len(turns) > 1:
-            speaker_switches = True
-        for turn in turns:
-            t = start if turn.t == 0.0 else turn.t
-            if not timeline or timeline[-1].faceId != turn.faceId:
-                timeline.append(SpeakerTurn(t=round(t, 3), faceId=turn.faceId))
-        all_tracks.extend(tracks)
+        ranges.append((i0, i1, start, 0.0))
+    for k, (i0, i1, start, _) in enumerate(ranges):
+        end = ranges[k + 1][2] if k + 1 < len(ranges) else (times[i1] if i1 < len(times) else times[i1 - 1])
+        ranges[k] = (i0, i1, start, end)
+    tracks, timeline, shots, switches = _shots_from_ranges(frames, times, ranges)
+    for k, sh in enumerate(shots):   # keep the old 3-decimal times on this path
+        shots[k] = Shot(start=round(sh.start, 3), end=round(sh.end, 3), kind=sh.kind, faceIds=sh.faceIds)
+    return _finish(frames, tracks, timeline, shots, switches)
 
-    all_tracks.sort(key=lambda tr: len(tr.points), reverse=True)
-    return Reframe(
-        auto=choose_auto(frames, all_tracks, shots, speaker_switches),
-        faces=[FaceTrack(id=tr.id, track=smooth(tr.points)) for tr in all_tracks],
-        speakerTimeline=timeline,
-        shots=shots,
-    )
+
+def _scene_diff(scan, a_end: float, b_start: float, b_end: float, a_start: float) -> float | None:
+    """How different the picture is either side of a cut at a_end == b_start:
+    the last SCENE_PROBE_S of shot A against shot B after its first two
+    frames (where a flash or transition sits). None without a scan."""
+    if scan is None:
+        return None
+    from . import cutdetect
+    step = 1.0 / scan.fps
+    a = cutdetect.mean_thumb(scan, max(a_start, a_end - SCENE_PROBE_S), a_end)
+    b = cutdetect.mean_thumb(scan, b_start + 2 * step, min(b_end, b_start + 2 * step + SCENE_PROBE_S))
+    if a is None or b is None:
+        return None
+    return float(abs(a - b).mean())
+
+
+def analyze_exact(frames: list[list[Detection]], times: list[float], cuts: list[float],
+                  end_s: float, scan=None) -> Reframe:
+    """Reframe with frame-accurate shots: each shot starts exactly on its
+    cut (cutdetect.cut_times, k / fps), and face samples are assigned to
+    shots by time. Then, so the frame doesn't flick:
+      - a shot under MIN_EXACT_SHOT_S joins the previous one;
+      - shots either side of a cut that show the same picture are merged;
+      - a no-face shot with too few samples that looks like its neighbour
+        takes the neighbour's framing (the detector blinked).
+    `end_s` is where the last shot ends (the file's duration)."""
+    bounds = [0.0] + sorted(c for c in cuts if 0.0 < c < end_s) + [end_s]
+    spans = [[bounds[i], bounds[i + 1]] for i in range(len(bounds) - 1)]
+
+    def merge_short(sp: list[list[float]]) -> list[list[float]]:
+        out: list[list[float]] = []
+        for a, b in sp:
+            if out and b - a < MIN_EXACT_SHOT_S:
+                out[-1][1] = b
+            else:
+                out.append([a, b])
+        if len(out) > 1 and out[0][1] - out[0][0] < MIN_EXACT_SHOT_S:
+            out[:2] = [[out[0][0], out[1][1]]]
+        return out
+
+    spans = merge_short(spans)
+    same: list[list[float]] = []
+    for a, b in spans:
+        if same:
+            d = _scene_diff(scan, same[-1][1], a, b, same[-1][0])
+            if d is not None and d < SAME_SCENE:
+                same[-1][1] = b
+                continue
+        same.append([a, b])
+    spans = same
+
+    def ranges_for(sp: list[list[float]]) -> list[tuple[int, int, float, float]]:
+        out = []
+        i = 0
+        for a, b in sp:
+            i0 = i
+            # A sample's time is its frame's start; it belongs to the shot it falls in.
+            while i < len(times) and times[i] < b - 1e-3:
+                i += 1
+            out.append((i0, i, a, b))
+        if out:
+            i0, _, a, b = out[-1]
+            out[-1] = (i0, len(times), a, b)
+        return out
+
+    for _ in range(len(spans)):
+        ranges = ranges_for(spans)
+        tracks, timeline, shots, switches = _shots_from_ranges(frames, times, ranges)
+        blink = None
+        for k, sh in enumerate(shots):
+            if sh.kind != "none" or k == 0 or shots[k - 1].kind == "none":
+                continue
+            i0, i1, a, b = ranges[k]
+            empty = sum(1 for f in frames[i0:i1] if not f)
+            if empty >= NONE_MIN_SAMPLES:
+                continue
+            d = _scene_diff(scan, a, a, b, spans[k - 1][0])
+            if d is None or d < SAME_SCENE_LOOSE:
+                blink = k
+                break
+        if blink is None:
+            return _finish(frames, tracks, timeline, shots, switches, exact=True)
+        spans[blink - 1][1] = spans[blink][1]
+        del spans[blink]
+    ranges = ranges_for(spans)
+    return _finish(frames, *_shots_from_ranges(frames, times, ranges), exact=True)
 
 
 def fallback() -> Reframe:

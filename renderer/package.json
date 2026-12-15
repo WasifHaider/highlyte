@@ -7,14 +7,18 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "fixture:video": "node scripts/make-fixture-video.mjs",
+    "render:prepare": "node scripts/render-local.mjs --prepare",
+    "render:test": "node scripts/render-test.mjs",
     "stills": "node scripts/stills.mjs",
     "deploy:functions": "remotion lambda functions deploy --memory=3008 --disk=2048 --timeout=900",
     "deploy:site": "remotion lambda sites create src/index.ts --site-name=highlyte"
   },
   "dependencies": {
+    "@remotion/bundler": "4.0.527",
     "@remotion/cli": "4.0.527",
     "@remotion/google-fonts": "4.0.527",
     "@remotion/lambda": "4.0.527",
+    "@remotion/renderer": "4.0.527",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "remotion": "4.0.527",

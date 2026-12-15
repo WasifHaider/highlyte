@@ -1,9 +1,19 @@
-"""Rendering clips to mp4 on AWS Lambda with Remotion.
+"""Rendering clips to mp4 with Remotion, on AWS Lambda or on this machine.
 
-The Remotion composition lives in renderer/ and is deployed as a "site"
-to S3; FastAPI starts renders with Remotion's Python client and polls
+HIGHLYTE_RENDER_MODE picks where: "lambda" or "local". Unset, it is Lambda
+when every REMOTION_* variable is set and local otherwise.
+
+Lambda: the Remotion composition lives in renderer/ and is deployed as a
+"site" to S3; FastAPI starts renders with Remotion's Python client and polls
 their progress. Finished files are copied into R2 (the permanent clip
 library, free to download from) and the S3 copy is deleted.
+
+Local: LocalRenderer runs renderer/scripts/render-local.mjs (Node,
+@remotion/renderer, headless Chrome) as a child process per export and reads
+its progress file. Nothing leaves the machine: the clip is read from
+data/clips (or downloaded from R2 when only R2 has it) and the finished mp4 is
+kept in data/renders, unless HIGHLYTE_RENDER_UPLOAD=1 copies it to R2 like a
+Lambda render.
 
 There is no background worker: renders advance whenever someone polls
 /api/renders/{id} (the frontend does, every 2 s, while a render is
@@ -13,9 +23,13 @@ have a 10-concurrent-Lambda limit, and each render uses about 5.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -38,6 +52,28 @@ THROTTLE_MARKERS = (
     "TooManyRequests", "Rate Exceeded", "ConcurrentInvocationLimitExceeded", "Throttl", "Concurrency limit",
 )
 LIVE_STATUSES = ("queued", "rendering", "done")
+# A local render that has not rewritten its progress file for this long has died.
+LOCAL_STALE_S = 90
+# Local renders on a laptop are slow: allow two hours before calling one stuck.
+LOCAL_STUCK_AFTER_S = 2 * 60 * 60
+LOCAL_KEY_PREFIX = "local/"
+LOCAL_SOURCE_PREFIX = "local:"
+# Ranking videos: the Remotion composition, and Render.style["kind"].
+RANKING_KIND = "ranking"
+RANKING_COMPOSITION = "Ranking"
+RANKING_HASH_PREFIX = "rk"
+
+
+def ranking_hash(props: dict[str, Any]) -> str:
+    """Fingerprint of a ranking video's props, without the entries' source
+    URLs (presigned links change on every call): the same settings, moments,
+    trims, captions and styles reuse one render."""
+    clean = json.loads(json.dumps(props))
+    for e in clean.get("entries") or []:
+        ((e.get("spec") or {}).get("source") or {}).pop("url", None)
+    payload = json.dumps(clean, sort_keys=True, separators=(",", ":"))
+    return RANKING_HASH_PREFIX + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:14]
+RENDERER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "renderer")
 
 
 @dataclass
@@ -57,8 +93,14 @@ class Render:
     attempts: int = 0
     retry_at: float = 0.0
 
+    @property
+    def is_ranking(self) -> bool:
+        """A whole ranking video (style holds its settings, clip_id is any
+        of its job's clips) rather than one clip."""
+        return (self.style or {}).get("kind") == RANKING_KIND
+
     def to_api(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "clipId": self.clip_id,
             "status": self.status,
@@ -66,6 +108,9 @@ class Render:
             "error": self.error,
             "downloadUrl": f"/api/renders/{self.id}/file" if self.status == "done" else None,
         }
+        if self.is_ranking:
+            out["kind"] = RANKING_KIND
+        return out
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -144,7 +189,13 @@ class RenderService:
         build_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]],
         upload_output: Callable[[Any, str, str], None],
         now: Callable[[], float] = time.time,
+        stuck_after_s: float = STUCK_AFTER_S,
+        key_for: Callable[[str], str] = storage.render_key,
+        build_ranking_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
     ) -> None:
+        self.build_ranking_props = build_ranking_props
+        self.stuck_after_s = stuck_after_s
+        self.key_for = key_for
         self.renderer = renderer
         self.store = store
         self.build_props = build_props
@@ -163,6 +214,22 @@ class RenderService:
                 return existing
             r = Render(
                 id=uuid.uuid4().hex[:12], clip_id=clip_id, style=style.model_dump(),
+                style_hash=hash_value, created_at=self.now(),
+            )
+            self.store.put(r)
+            self._pump()
+            return r
+
+    def request_ranking(self, anchor_clip_id: str, settings: dict[str, Any], hash_value: str) -> Render:
+        """A whole ranking video. The settings (title, order, labels, shape...)
+        are kept as the render's style; hash_value is ranking_hash of the
+        props they make now, checked again when the render starts."""
+        with self._lock:
+            existing = self.store.find(anchor_clip_id, hash_value)
+            if existing is not None:
+                return existing
+            r = Render(
+                id=uuid.uuid4().hex[:12], clip_id=anchor_clip_id, style={**settings, "kind": RANKING_KIND},
                 style_hash=hash_value, created_at=self.now(),
             )
             self.store.put(r)
@@ -191,6 +258,8 @@ class RenderService:
 
     def _start(self, r: Render) -> bool:
         try:
+            if r.is_ranking:
+                return self._start_ranking(r)
             props, duration_s = self.build_props(r.clip_id, r.style)
             style = ClipStyle(**r.style)
             if r.style_hash != style_hash(style):
@@ -215,6 +284,23 @@ class RenderService:
             r.status, r.error = "error", msg[:500]
             self.store.put(r)
             return False
+        r.status = "rendering"
+        r.lambda_render_id, r.lambda_bucket = lambda_id, bucket
+        r.started_at = self.now()
+        self.store.put(r)
+        return True
+
+    def _start_ranking(self, r: Render) -> bool:
+        if self.build_ranking_props is None:
+            raise RuntimeError("ranking videos can't be rendered here")
+        settings = {k: v for k, v in r.style.items() if k != "kind"}
+        props, duration_s = self.build_ranking_props(r.clip_id, settings)
+        if ranking_hash(props) != r.style_hash:
+            # A moment was trimmed, replaced or restyled while this waited.
+            r.status, r.error = "error", "The ranking changed after this export was requested. Export again."
+            self.store.put(r)
+            return False
+        lambda_id, bucket = self.renderer.start(props, duration_s, composition=RANKING_COMPOSITION)
         r.status = "rendering"
         r.lambda_render_id, r.lambda_bucket = lambda_id, bucket
         r.started_at = self.now()
@@ -255,15 +341,16 @@ class RenderService:
         self.store.put(r)
 
     def _apply_stuck_timeout(self, r: Render) -> None:
-        if r.started_at is not None and self.now() - r.started_at > STUCK_AFTER_S:
+        if r.started_at is not None and self.now() - r.started_at > self.stuck_after_s:
             r.status, r.error = "error", "timed out"
 
     def _finish(self, r: Render, p: dict[str, Any]) -> None:
-        key = storage.render_key(r.id)
+        key = self.key_for(r.id)
         try:
             body = self.renderer.fetch_output(r.lambda_bucket, p["outKey"])
             with contextlib.closing(body):
-                self.upload_output(body, key, f"highlyte-{r.clip_id}.mp4")
+                name = f"highlyte-ranking-{r.clip_id.rsplit('-', 1)[0]}.mp4" if r.is_ranking else f"highlyte-{r.clip_id}.mp4"
+                self.upload_output(body, key, name)
         except Exception as e:  # noqa: BLE001
             # Leave the render "rendering" (with its updated progress) so the
             # next poll retries the copy instead of surfacing a 500.
@@ -296,12 +383,12 @@ class LambdaRenderer:
         )
         self.s3 = self.session.client("s3")
 
-    def start(self, input_props: dict[str, Any], duration_s: float) -> tuple[str, str]:
+    def start(self, input_props: dict[str, Any], duration_s: float, composition: str = "Clip") -> tuple[str, str]:
         from remotion_lambda import Privacy, RenderMediaParams
 
         frames = max(1, round(duration_s * FPS))
         params = RenderMediaParams(
-            composition="Clip",
+            composition=composition,
             input_props=input_props,
             codec="h264",
             crf=20,
@@ -337,6 +424,152 @@ class LambdaRenderer:
         self.s3.delete_object(Bucket=bucket, Key=key)
 
 
+class LocalRenderer:
+    """Renders on this machine: one Node child process per export (see
+    renderer/scripts/render-local.mjs). Same four calls as LambdaRenderer, so
+    RenderService works unchanged. Each render has a folder under `work_dir`
+    with its props, progress file, log and finished mp4."""
+
+    def __init__(self, work_dir: str, renderer_dir: str = RENDERER_DIR, node: str | None = None,
+                 concurrency: int | None = None) -> None:
+        self.work_dir = work_dir
+        self.renderer_dir = renderer_dir
+        self.node = node or os.environ.get("HIGHLYTE_NODE") or shutil.which("node")
+        self.concurrency = concurrency
+        self._procs: dict[str, subprocess.Popen] = {}
+
+    @property
+    def script(self) -> str:
+        return os.path.join(self.renderer_dir, "scripts", "render-local.mjs")
+
+    def problem(self) -> str | None:
+        """Why local rendering can't run here, or None."""
+        if not self.node:
+            return "Node.js was not found. Install Node 20+ (or set HIGHLYTE_NODE to its path)."
+        if not os.path.isdir(os.path.join(self.renderer_dir, "node_modules", "@remotion", "renderer")):
+            return "The renderer's packages are missing. Run `npm install` in the renderer folder."
+        return None
+
+    def _spawn(self, args: list[str], log_path: str) -> subprocess.Popen:
+        log = open(log_path, "ab")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        try:
+            return subprocess.Popen([self.node, self.script, *args], cwd=self.renderer_dir, stdout=log, stderr=log,
+                                    stdin=subprocess.DEVNULL, creationflags=flags)
+        finally:
+            log.close()
+
+    def prepare(self) -> None:
+        """Build the bundle and download Chrome now, in the background, so the
+        first export doesn't wait for them. Best effort."""
+        if self.problem():
+            print(f"[render] local rendering is not ready: {self.problem()}")
+            return
+        os.makedirs(self.work_dir, exist_ok=True)
+        try:
+            self._procs["prepare"] = self._spawn(["--prepare"], os.path.join(self.work_dir, "prepare.log"))
+        except OSError as e:
+            print(f"[render] could not start the renderer warm-up: {e}")
+
+    def start(self, input_props: dict[str, Any], duration_s: float, composition: str = "Clip") -> tuple[str, str]:
+        problem = self.problem()
+        if problem:
+            raise RuntimeError(problem)
+        render_id = uuid.uuid4().hex[:12]
+        folder = os.path.join(self.work_dir, render_id)
+        os.makedirs(folder, exist_ok=True)
+        props = json.loads(json.dumps(input_props))
+        args = ["--props", os.path.join(folder, "props.json"), "--out", os.path.join(folder, "out.mp4"),
+                "--progress", os.path.join(folder, "progress.json")]
+        if composition != "Clip":
+            # Several clips (a ranking video): the script serves each entry's
+            # "local:" file itself, or downloads its link.
+            args += ["--composition", composition]
+        else:
+            url = props["spec"]["source"]["url"]
+            if url.startswith(LOCAL_SOURCE_PREFIX):
+                args += ["--source", url[len(LOCAL_SOURCE_PREFIX):]]
+                props["spec"]["source"]["url"] = "pending"
+        if self.concurrency:
+            args += ["--concurrency", str(self.concurrency)]
+        with open(os.path.join(folder, "props.json"), "w", encoding="utf-8") as f:
+            json.dump(props, f)
+        self._write_progress(folder, {"state": "preparing", "progress": 0, "message": "starting", "updatedAt": time.time() * 1000})
+        self._procs[render_id] = self._spawn(args, os.path.join(folder, "render.log"))
+        return render_id, "local"
+
+    @staticmethod
+    def _write_progress(folder: str, data: dict[str, Any]) -> None:
+        with open(os.path.join(folder, "progress.json"), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def _read_progress(self, folder: str) -> dict[str, Any] | None:
+        for _ in range(3):  # the Node side may be rewriting it
+            try:
+                with open(os.path.join(folder, "progress.json"), encoding="utf-8") as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        return None
+
+    def _log_tail(self, folder: str) -> str:
+        try:
+            with open(os.path.join(folder, "render.log"), "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 1500))
+                return f.read().decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
+
+    def progress(self, render_id: str, bucket: str) -> dict[str, Any]:
+        folder = os.path.join(self.work_dir, render_id)
+        out = os.path.join(folder, "out.mp4")
+        data = self._read_progress(folder)
+        proc = self._procs.get(render_id)
+        base = {"overallProgress": 0.0, "done": False, "fatal": False, "errors": [], "outKey": out}
+        if data is None:
+            if proc is not None and proc.poll() is not None:
+                return {**base, "fatal": True, "errors": [self._log_tail(folder) or "the render process stopped"]}
+            raise RuntimeError("no progress yet")
+        state = data.get("state")
+        if state == "done" and os.path.exists(out):
+            return {**base, "overallProgress": 1.0, "done": True}
+        if state == "error":
+            return {**base, "fatal": True, "errors": [str(data.get("message") or "render failed")]}
+        if proc is not None and proc.poll() is not None:
+            # It exited without saying it was done (killed, out of memory).
+            if self._read_progress(folder) == data:
+                return {**base, "fatal": True, "errors": [self._log_tail(folder) or f"the render process exited with code {proc.returncode}"]}
+        elif proc is None and time.time() * 1000 - float(data.get("updatedAt") or 0) > LOCAL_STALE_S * 1000:
+            # A render from before a backend restart that stopped reporting.
+            return {**base, "fatal": True, "errors": ["the render stopped (the server was restarted?). Export again."]}
+        return {**base, "overallProgress": float(data.get("progress") or 0) * (0.98 if state == "rendering" else 0.0)}
+
+    def fetch_output(self, bucket: str, key: str):
+        return open(key, "rb")
+
+    def delete_output(self, bucket: str, key: str) -> None:
+        folder = os.path.dirname(key)  # work_dir/<render id>/out.mp4
+        shutil.rmtree(folder, ignore_errors=True)
+        self._procs.pop(os.path.basename(folder), None)
+
+
+def render_mode() -> str:
+    """"lambda" or "local": HIGHLYTE_RENDER_MODE, else Lambda when it is fully
+    configured and local when it isn't."""
+    mode = (os.environ.get("HIGHLYTE_RENDER_MODE") or "").strip().lower()
+    if mode in ("local", "lambda"):
+        return mode
+    if mode:
+        print(f"[render] HIGHLYTE_RENDER_MODE={mode!r} is not 'local' or 'lambda'; ignoring it")
+    return "lambda" if lambda_config() is not None else "local"
+
+
+def local_output_path(renders_dir: str, key: str) -> str:
+    """Where a finished local render's mp4 lives, from its storage key."""
+    return os.path.join(renders_dir, os.path.basename(key))
+
+
 def lambda_config() -> dict[str, str] | None:
     values = {
         "access_key": os.environ.get("REMOTION_AWS_ACCESS_KEY_ID"),
@@ -353,13 +586,38 @@ def lambda_config() -> dict[str, str] | None:
 def build_service(
     build_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]],
     upload_output: Callable[[Any, str, str], None],
+    *,
+    build_props_local: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
+    renders_dir: str | None = None,
+    build_ranking_props: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
+    build_ranking_props_local: Callable[[str, dict[str, Any]], tuple[dict[str, Any], float]] | None = None,
 ) -> RenderService | None:
-    """None unless both Lambda and R2 are configured — renders need R2 for
-    their source segment and their output."""
+    """The render service for the current mode. Lambda: None unless both Lambda
+    and R2 are configured — renders need R2 for their source segment and their
+    output. Local: always available (a problem such as a missing Node shows
+    as the render's error)."""
+    if render_mode() == "local" and build_props_local is not None and renders_dir is not None:
+        raw = os.environ.get("HIGHLYTE_RENDER_CONCURRENCY")
+        renderer = LocalRenderer(os.path.join(renders_dir, "work"), concurrency=int(raw) if raw and raw.isdigit() else None)
+        if os.environ.get("HIGHLYTE_RENDER_UPLOAD") == "1" and storage.is_enabled():
+            store, key_for = upload_output, storage.render_key
+        else:
+            def store(body: Any, key: str, name: str) -> None:
+                os.makedirs(renders_dir, exist_ok=True)
+                target = local_output_path(renders_dir, key)
+                with open(target + ".part", "wb") as dest:
+                    shutil.copyfileobj(body, dest, 1024 * 1024)
+                os.replace(target + ".part", target)
+
+            def key_for(render_id: str) -> str:
+                return f"{LOCAL_KEY_PREFIX}{render_id}.mp4"
+        return RenderService(renderer, RenderStore(), build_props_local, store, stuck_after_s=LOCAL_STUCK_AFTER_S, key_for=key_for,
+                             build_ranking_props=build_ranking_props_local)
     cfg = lambda_config()
-    if cfg is None or not storage.is_enabled():
+    if render_mode() == "local" or cfg is None or not storage.is_enabled():
         return None
-    return RenderService(LambdaRenderer(**cfg), RenderStore(), build_props, upload_output)
+    return RenderService(LambdaRenderer(**cfg), RenderStore(), build_props, upload_output,
+                         build_ranking_props=build_ranking_props)
 
 
 def check_versions(package_json_path: str, function_name: str | None) -> list[str]:
